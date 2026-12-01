@@ -34,6 +34,9 @@ jobs:
           if [ -f "$GRADLE" ]; then
             sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' $GRADLE
             sed -i '/signingConfig = signingConfigs.getByName("debug")/a\            isMinifyEnabled = false\n            isShrinkResources = false' $GRADLE
+            # size: ship only arm64 native libs, stored compressed in the APK
+            sed -i '/versionName = flutter.versionName/a\        ndk { abiFilters += listOf("arm64-v8a") }' $GRADLE
+            sed -i 's/^    buildTypes {/    packaging { jniLibs { useLegacyPackaging = true } }\n    buildTypes {/' $GRADLE
           else
             GRADLE=android/app/build.gradle
             sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/; s/minSdk = flutter.minSdkVersion/minSdk = 24/' $GRADLE
@@ -52,7 +55,7 @@ jobs:
       - name: Build APK
         run: |
           set -o pipefail
-          flutter build apk --release --target-platform android-arm64 2>&1 | tee -a build.log
+          flutter build apk --release --target-platform android-arm64 --split-debug-info=build/symbols --obfuscate 2>&1 | tee -a build.log
           cp build/app/outputs/flutter-apk/app-release.apk AudioStudio.apk
 
       - name: Publish release

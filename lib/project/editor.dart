@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../core/ff.dart';
@@ -12,13 +15,17 @@ import '../widgets/waveform.dart';
 import 'mixer.dart';
 import 'model.dart';
 
-const double _headW = 78;
-const double _laneH = 84;
-const double _rulerH = 30;
+const double _rulerH = 34;
+const double _laneH = 64;
+const double _laneGap = 10;
+const double _lanesTop = _rulerH + 12;
+const double _minPps = 0.5;
+const double _maxPps = 600;
 
 /// Creates a project from picked files. [ownTracks] puts each file on its own track (for mixing).
 Future<Project?> createProject(BuildContext context, List<String> paths, {bool ownTracks = false, String? name}) async {
-  final p = Project(name: name ?? 'Project ${DateTime.now().day}-${DateTime.now().month} ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}');
+  final now = DateTime.now();
+  final p = Project(name: name ?? 'Project ${now.day}-${now.month} ${now.hour}:${now.minute.toString().padLeft(2, '0')}');
   if (paths.isEmpty) {
     p.tracks.add(Track(name: 'Track 1', colorIndex: 0));
     await ProjectStore.save(p);
@@ -28,7 +35,7 @@ Future<Project?> createProject(BuildContext context, List<String> paths, {bool o
     double t = 0;
     for (int i = 0; i < paths.length; i++) {
       final track = ownTracks || p.tracks.isEmpty
-          ? (Track(name: ownTracks ? baseName(paths[i]) : 'Track 1', colorIndex: p.tracks.length % C.trackColors.length))
+          ? Track(name: ownTracks ? baseName(paths[i]) : 'Track 1', colorIndex: p.tracks.length % C.trackColors.length)
           : p.tracks.first;
       if (!p.tracks.contains(track)) p.tracks.add(track);
       final c = await makeClip(paths[i], start: ownTracks ? 0.0 : t);
@@ -54,40 +61,79 @@ class EditorScreen extends StatefulWidget {
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends State<EditorScreen> {
+class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMixin {
   late Project p = widget.project;
   final player = AudioPlayer();
-  final hScroll = ScrollController();
+  final _tlKey = GlobalKey();
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<PlayerState>? _stateSub;
-  final List<String> _undo = [];
+  final List<String> _undo = [], _redo = [];
+
+  // view
   double pps = 20; // pixels per second
-  double playhead = 0;
-  String? selClip;
-  String? selTrack;
-  bool dirty = true;
-  bool rendering = false;
-  bool playing = false;
-  String? mixPath;
+  double viewT = 0; // time under the fixed playhead
+  double vOff = 0; // vertical scroll of lanes
+  double W = 0, H = 0;
   bool _fitted = false;
+  double _scaleStartPps = 20;
+  int _lastPointers = 1;
+  late final AnimationController _fling;
+  late final AnimationController _zoom;
+  late final AnimationController _settle;
+  double _zoomFrom = 0, _zoomTo = 0;
+
+  // selection / playback
+  String? selClip, selTrack;
+  bool dirty = true, rendering = false, playing = false;
+  String? mixPath;
+
+  // clip drag
+  String? _dragId;
+  double _grabT = 0, _grabDy = 0, _candStart = 0;
+  Offset _ptr = Offset.zero;
+  int _hoverLane = 0;
+  double? _snapT;
+  List<double> _snapTargets = [];
+  Timer? _edgeTimer;
+  int _edgeDir = 0;
+  String? _settleId;
+  double _settleDy = 0;
+
+  // trim handles
+  double _tStart = 0, _tIn = 0, _tOut = 0, _tAcc = 0;
+  bool _trimming = false;
 
   @override
   void initState() {
     super.initState();
     selTrack = p.tracks.isNotEmpty ? p.tracks.first.id : null;
+    _fling = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        final v = _fling.value;
+        if (v < 0 || v > _maxT) _fling.stop();
+        setState(() => viewT = v.clamp(0.0, _maxT).toDouble());
+      });
+    _zoom = AnimationController(vsync: this, duration: const Duration(milliseconds: 260))
+      ..addListener(() {
+        setState(() => pps = _zoomFrom + (_zoomTo - _zoomFrom) * Curves.easeOutCubic.transform(_zoom.value));
+      });
+    _settle = AnimationController(vsync: this, duration: const Duration(milliseconds: 240))
+      ..addListener(() => setState(() {}))
+      ..addStatusListener((s) {
+        if (s == AnimationStatus.completed) _settleId = null;
+      });
     _posSub = player.positionStream.listen((d) {
-      if (playing && mounted) setState(() => playhead = d.inMilliseconds / 1000);
+      if (playing && mounted) setState(() => viewT = d.inMilliseconds / 1000);
     });
     _stateSub = player.playerStateStream.listen((s) {
-      final pl = s.playing && s.processingState != ProcessingState.completed;
-      if (s.processingState == ProcessingState.completed) player.pause();
+      final done = s.processingState == ProcessingState.completed;
+      if (done) player.pause();
+      final pl = s.playing && !done;
       if (mounted && pl != playing) setState(() => playing = pl);
     });
     if (widget.hint != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(widget.hint!)));
-        }
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(widget.hint!)));
       });
     }
   }
@@ -96,26 +142,51 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _posSub?.cancel();
     _stateSub?.cancel();
+    _edgeTimer?.cancel();
+    _fling.dispose();
+    _zoom.dispose();
+    _settle.dispose();
     player.dispose();
-    hScroll.dispose();
     ProjectStore.save(p);
     super.dispose();
   }
 
-  // ---------- helpers ----------
-  Track? get track => p.tracks.where((t) => t.id == selTrack).firstOrNull;
-  (Track, AudioClip)? get clipSel {
+  // ---------- geometry ----------
+  double get _maxT => math.max(1.0, p.length);
+  double xOf(double t) => W / 2 + (t - viewT) * pps;
+  double tAt(double x) => viewT + (x - W / 2) / pps;
+  double laneTop(int i) => _lanesTop + i * (_laneH + _laneGap) - vOff;
+  int laneAt(double y) => ((y + vOff - _lanesTop) / (_laneH + _laneGap)).floor().clamp(0, p.tracks.length);
+  double get _maxVOff => math.max(0.0, _lanesTop + (p.tracks.length + 1) * (_laneH + _laneGap) - H + 16);
+  Color _col(Track t) => C.trackColors[t.colorIndex % C.trackColors.length];
+
+  Offset _toLocal(Offset global) {
+    final box = _tlKey.currentContext?.findRenderObject() as RenderBox?;
+    return box == null ? global : box.globalToLocal(global);
+  }
+
+  (Track, AudioClip)? _findClip(String? id) {
+    if (id == null) return null;
     for (final t in p.tracks) {
       for (final c in t.clips) {
-        if (c.id == selClip) return (t, c);
+        if (c.id == id) return (t, c);
       }
     }
     return null;
   }
 
-  void _mutate(VoidCallback f) {
+  (Track, AudioClip)? get clipSel => _findClip(selClip);
+  Track? get track => p.tracks.where((t) => t.id == selTrack).firstOrNull;
+
+  // ---------- history ----------
+  void _pushUndo() {
     _undo.add(p.encode());
-    if (_undo.length > 40) _undo.removeAt(0);
+    if (_undo.length > 50) _undo.removeAt(0);
+    _redo.clear();
+  }
+
+  void _mutate(VoidCallback f) {
+    _pushUndo();
     if (playing) player.pause();
     setState(() {
       f();
@@ -124,12 +195,15 @@ class _EditorScreenState extends State<EditorScreen> {
     ProjectStore.save(p);
   }
 
-  void _undoLast() {
-    if (_undo.isEmpty) return;
+  void _restore(List<String> from, List<String> to) {
+    if (from.isEmpty) return;
     if (playing) player.pause();
+    HapticFeedback.selectionClick();
+    to.add(p.encode());
     setState(() {
-      p = Project.decode(_undo.removeLast());
+      p = Project.decode(from.removeLast());
       dirty = true;
+      if (clipSel == null) selClip = null;
     });
     ProjectStore.save(p);
   }
@@ -138,14 +212,23 @@ class _EditorScreenState extends State<EditorScreen> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(s), duration: const Duration(seconds: 2)));
 
+  // ---------- zoom ----------
+  void _animateZoom(double factor) {
+    HapticFeedback.selectionClick();
+    _zoomFrom = pps;
+    _zoomTo = (pps * factor).clamp(_minPps, _maxPps).toDouble();
+    _zoom.forward(from: 0);
+  }
+
   // ---------- playback ----------
   Future<void> _togglePlay() async {
     if (playing) {
       await player.pause();
       return;
     }
+    _fling.stop();
     if (p.clipCount == 0) {
-      _toast('Insert some audio first');
+      _toast('Add some audio first');
       return;
     }
     if (dirty || mixPath == null) {
@@ -168,27 +251,238 @@ class _EditorScreenState extends State<EditorScreen> {
       mixPath = out;
       dirty = false;
     }
-    if (playhead >= p.length - 0.05) playhead = 0;
-    await player.seek(Duration(milliseconds: (playhead * 1000).round()));
+    if (viewT >= p.length - 0.05) setState(() => viewT = 0);
+    await player.seek(Duration(milliseconds: (viewT * 1000).round()));
     player.play();
   }
 
+  // ---------- timeline gestures ----------
+  void _onScaleStart(ScaleStartDetails d) {
+    _fling.stop();
+    _zoom.stop();
+    if (playing) player.pause();
+    _scaleStartPps = pps;
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails d) {
+    _lastPointers = d.pointerCount;
+    setState(() {
+      if (d.pointerCount >= 2) {
+        pps = (_scaleStartPps * d.scale).clamp(_minPps, _maxPps).toDouble();
+      } else {
+        viewT = (viewT - d.focalPointDelta.dx / pps).clamp(0.0, _maxT).toDouble();
+        vOff = (vOff - d.focalPointDelta.dy).clamp(0.0, _maxVOff).toDouble();
+      }
+    });
+  }
+
+  void _onScaleEnd(ScaleEndDetails d) {
+    if (_lastPointers != 1) return;
+    final vx = d.velocity.pixelsPerSecond.dx;
+    if (vx.abs() < 150) return;
+    _fling.value = viewT;
+    _fling.animateWith(FrictionSimulation(0.12, viewT, -vx / pps));
+  }
+
+  void _onTapUp(TapUpDetails d) {
+    final i = laneAt(d.localPosition.dy);
+    setState(() {
+      selClip = null;
+      if (i < p.tracks.length) selTrack = p.tracks[i].id;
+    });
+  }
+
+  // ---------- clip drag (long press) ----------
+  void _dragStart(Track t, AudioClip c, LongPressStartDetails d) {
+    if (playing) player.pause();
+    _fling.stop();
+    HapticFeedback.mediumImpact();
+    _pushUndo();
+    final local = _toLocal(d.globalPosition);
+    final li = p.tracks.indexOf(t);
+    _snapTargets = <double>[
+      0.0,
+      for (final tr in p.tracks)
+        for (final o in tr.clips)
+          if (o.id != c.id) ...[o.start, o.end],
+    ];
+    setState(() {
+      _dragId = c.id;
+      selClip = c.id;
+      selTrack = t.id;
+      _grabT = tAt(local.dx) - c.start;
+      _grabDy = local.dy - laneTop(li);
+      _ptr = local;
+      _candStart = c.start;
+      _hoverLane = li;
+    });
+  }
+
+  void _dragMove(LongPressMoveUpdateDetails d) {
+    _ptr = _toLocal(d.globalPosition);
+    final dir = _ptr.dx < 48 ? -1 : (_ptr.dx > W - 48 ? 1 : 0);
+    if (dir != _edgeDir) {
+      _edgeDir = dir;
+      _edgeTimer?.cancel();
+      _edgeTimer = dir == 0
+          ? null
+          : Timer.periodic(const Duration(milliseconds: 16), (_) {
+              viewT = (viewT + _edgeDir * 7 / pps).clamp(0.0, _maxT + 60).toDouble();
+              _updateCand();
+            });
+    }
+    _updateCand();
+  }
+
+  double? _snap(double t, List<double> targets, double thr) {
+    double? best;
+    for (final s in targets) {
+      if ((s - t).abs() <= thr && (best == null || (s - t).abs() < (best - t).abs())) best = s;
+    }
+    return best;
+  }
+
+  void _updateCand() {
+    final dc = _findClip(_dragId);
+    if (dc == null) return;
+    final c = dc.$2;
+    double raw = math.max(0.0, tAt(_ptr.dx) - _grabT);
+    final thr = 10 / pps;
+    final targets = <double>[..._snapTargets, viewT];
+    final s1 = _snap(raw, targets, thr);
+    final s2 = _snap(raw + c.len, targets, thr);
+    double? snapT;
+    if (s1 != null && (s2 == null || (s1 - raw).abs() <= (s2 - raw - c.len).abs())) {
+      raw = s1;
+      snapT = s1;
+    } else if (s2 != null) {
+      raw = math.max(0.0, s2 - c.len);
+      snapT = s2;
+    }
+    if (snapT != null && snapT != _snapT) HapticFeedback.selectionClick();
+    final lane = laneAt(_ptr.dy - _grabDy + _laneH / 2);
+    if (lane != _hoverLane) HapticFeedback.selectionClick();
+    setState(() {
+      _candStart = raw;
+      _snapT = snapT;
+      _hoverLane = lane;
+    });
+  }
+
+  void _dragEnd() {
+    _edgeTimer?.cancel();
+    _edgeTimer = null;
+    _edgeDir = 0;
+    final dc = _findClip(_dragId);
+    if (dc == null) {
+      setState(() => _dragId = null);
+      return;
+    }
+    final (from, c) = dc;
+    final ghostTop = _ptr.dy - _grabDy;
+    setState(() {
+      Track to;
+      if (_hoverLane >= p.tracks.length) {
+        to = Track(name: 'Track ${p.tracks.length + 1}', colorIndex: p.tracks.length % C.trackColors.length);
+        p.tracks.add(to);
+      } else {
+        to = p.tracks[_hoverLane];
+      }
+      if (to != from) {
+        from.clips.remove(c);
+        to.clips.add(c);
+      }
+      c.start = _candStart;
+      selTrack = to.id;
+      _settleId = c.id;
+      _settleDy = ghostTop - laneTop(p.tracks.indexOf(to));
+      _dragId = null;
+      _snapT = null;
+      dirty = true;
+    });
+    HapticFeedback.lightImpact();
+    _settle.forward(from: 0);
+    ProjectStore.save(p);
+  }
+
+  // ---------- trim handles ----------
+  void _trimBegin(AudioClip c) {
+    if (playing) player.pause();
+    _pushUndo();
+    HapticFeedback.selectionClick();
+    setState(() => _trimming = true);
+    _tStart = c.start;
+    _tIn = c.inPt;
+    _tOut = c.outPt;
+    _tAcc = 0;
+  }
+
+  void _trimLeft(AudioClip c, double dx) {
+    _tAcc += dx / pps;
+    double newIn = (_tIn + _tAcc).clamp(0.0, _tOut - 0.1).toDouble();
+    if (_tStart + (newIn - _tIn) < 0) newIn = _tIn - _tStart;
+    double newStart = _tStart + (newIn - _tIn);
+    final s = _snap(newStart, <double>[viewT, 0.0], 10 / pps);
+    if (s != null) {
+      final ni = _tIn + (s - _tStart);
+      if (ni >= 0 && ni < _tOut - 0.1) {
+        newIn = ni;
+        newStart = s;
+      }
+    }
+    if (s != null && s != _snapT) HapticFeedback.selectionClick();
+    setState(() {
+      c.inPt = newIn;
+      c.start = newStart;
+      _snapT = s;
+      dirty = true;
+    });
+  }
+
+  void _trimRight(AudioClip c, double dx) {
+    _tAcc += dx / pps;
+    double newOut = (_tOut + _tAcc).clamp(_tIn + 0.1, c.srcDur).toDouble();
+    final s = _snap(c.start + (newOut - c.inPt), <double>[viewT], 10 / pps);
+    if (s != null) {
+      final no = c.inPt + (s - c.start);
+      if (no <= c.srcDur && no > c.inPt + 0.1) newOut = no;
+    }
+    if (s != null && s != _snapT) HapticFeedback.selectionClick();
+    setState(() {
+      c.outPt = newOut;
+      _snapT = s;
+      dirty = true;
+    });
+  }
+
+  void _trimEnd() {
+    setState(() {
+      _trimming = false;
+      _snapT = null;
+    });
+    ProjectStore.save(p);
+  }
+
   // ---------- tools ----------
-  Future<void> _insert() async {
+  Future<void> _addAudio() async {
     final paths = await pickAudio(multi: true);
     if (paths.isEmpty || !mounted) return;
     bool push = false;
     final t0 = track ?? (p.tracks.isNotEmpty ? p.tracks.first : null);
-    final hasLater = t0 != null && t0.clips.any((c) => c.end > playhead + 0.01);
+    final hasLater = t0 != null && t0.clips.any((c) => c.end > viewT + 0.01);
     if (hasLater) {
       final choice = await showModalBottomSheet<bool>(
         context: context,
         backgroundColor: C.surface,
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
         builder: (ctx) => SafeArea(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const SizedBox(height: 10),
+            Container(
+                width: 40, height: 5, decoration: BoxDecoration(color: C.border, borderRadius: BorderRadius.circular(3))),
             const Padding(
               padding: EdgeInsets.all(16),
-              child: Text('How to insert?', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              child: Text('Add at the playhead', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
             ),
             ListTile(
               leading: const Icon(Icons.call_split_rounded, color: C.accent),
@@ -198,7 +492,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.layers_rounded, color: C.accent),
-              title: const Text('Overlay at the playhead'),
+              title: const Text('Overlay on this track'),
               subtitle: const Text('Plays on top of what is already there', style: TextStyle(color: C.muted)),
               onTap: () => Navigator.pop(ctx, false),
             ),
@@ -220,19 +514,18 @@ class _EditorScreenState extends State<EditorScreen> {
     });
     if (!r.ok || !mounted) return;
     _mutate(() {
-      Track t = t0 ?? Track(name: 'Track 1');
+      final t = t0 ?? Track(name: 'Track 1');
       if (!p.tracks.contains(t)) p.tracks.add(t);
       final total = clips.fold(0.0, (a, c) => a + c.len);
       if (push) {
-        final spanning = t.clips.where((c) => c.start < playhead && c.end > playhead).toList();
-        for (final c in spanning) {
-          t.clips.add(_splitClip(c, playhead));
+        for (final c in t.clips.where((c) => c.start < viewT && c.end > viewT).toList()) {
+          t.clips.add(_splitClip(c, viewT));
         }
         for (final c in t.clips) {
-          if (c.start >= playhead - 0.001) c.start += total;
+          if (c.start >= viewT - 0.001) c.start += total;
         }
       }
-      double at = playhead;
+      double at = viewT;
       for (final c in clips) {
         c.start = at;
         at += c.len;
@@ -262,12 +555,30 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _split() {
-    final s = clipSel;
-    if (s == null) return _toast('Select a clip first');
+    var s = clipSel;
+    if (s == null) {
+      // nothing selected: split whatever is under the playhead, active track first
+      final order = <Track>[if (track != null) track!, ...p.tracks];
+      for (final t in order) {
+        final hit = t.clips.where((c) => c.start < viewT && c.end > viewT).firstOrNull;
+        if (hit != null) {
+          s = (t, hit);
+          break;
+        }
+      }
+    }
+    if (s == null) {
+      _toast('Put the playhead over a clip');
+      return;
+    }
     final (t, c) = s;
-    if (playhead <= c.start + 0.05 || playhead >= c.end - 0.05) return _toast('Move the playhead inside the clip');
+    if (viewT <= c.start + 0.05 || viewT >= c.end - 0.05) {
+      _toast('Move the playhead inside the clip');
+      return;
+    }
+    HapticFeedback.mediumImpact();
     _mutate(() {
-      final r = _splitClip(c, playhead);
+      final r = _splitClip(c, viewT);
       t.clips.add(r);
       selClip = r.id;
     });
@@ -275,19 +586,40 @@ class _EditorScreenState extends State<EditorScreen> {
 
   void _delete() {
     final s = clipSel;
-    if (s == null) return _toast('Select a clip first');
+    if (s == null) return;
+    HapticFeedback.mediumImpact();
     _mutate(() {
       s.$1.clips.remove(s.$2);
       selClip = null;
     });
   }
 
-  Future<void> _trim() async {
+  void _duplicate() {
     final s = clipSel;
-    if (s == null) return _toast('Select a clip first');
+    if (s == null) return;
+    final c = s.$2;
+    _mutate(() {
+      final d = AudioClip(
+          path: c.path,
+          start: c.end,
+          inPt: c.inPt,
+          outPt: c.outPt,
+          srcDur: c.srcDur,
+          gainDb: c.gainDb,
+          fadeIn: c.fadeIn,
+          fadeOut: c.fadeOut,
+          peaks: c.peaks);
+      s.$1.clips.add(d);
+      selClip = d.id;
+    });
+  }
+
+  Future<void> _trimDialog() async {
+    final s = clipSel;
+    if (s == null) return;
     final c = s.$2;
     RangeValues v = RangeValues(c.inPt, c.outPt);
-    final res = await _dialog<RangeValues>('Trim clip', (set) {
+    final res = await _dialog<RangeValues>('Trim precisely', (set) {
       return Column(mainAxisSize: MainAxisSize.min, children: [
         SizedBox(
           height: 60,
@@ -296,6 +628,7 @@ class _EditorScreenState extends State<EditorScreen> {
             painter: WavePainter(peaks: c.peaks, selStart: v.start / c.srcDur, selEnd: v.end / c.srcDur, barWidth: 2),
           ),
         ),
+        const SizedBox(height: 8),
         RangeSlider(
           values: v,
           min: 0,
@@ -304,14 +637,14 @@ class _EditorScreenState extends State<EditorScreen> {
             if (n.end - n.start >= 0.1) set(() => v = n);
           },
         ),
-        Text('${fmtTime(v.start, tenths: true)}  →  ${fmtTime(v.end, tenths: true)}   (${fmtTime(v.end - v.start, tenths: true)})',
+        Text(
+            '${fmtTime(v.start, tenths: true)}  →  ${fmtTime(v.end, tenths: true)}   (${fmtTime(v.end - v.start, tenths: true)})',
             style: const TextStyle(color: C.muted)),
       ]);
     }, () => v);
     if (res == null) return;
     _mutate(() {
-      c.start += res.start - c.inPt;
-      if (c.start < 0) c.start = 0;
+      c.start = math.max(0.0, c.start + res.start - c.inPt);
       c.inPt = res.start;
       c.outPt = res.end;
     });
@@ -319,10 +652,10 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Future<void> _volume() async {
     final s = clipSel;
-    if (s == null) return _toast('Select a clip first');
+    if (s == null) return;
     final c = s.$2;
     double g = c.gainDb;
-    final res = await _dialog<double>('AudioClip volume', (set) {
+    final res = await _dialog<double>('Clip volume', (set) {
       return SliderRow(
         text: 'Gain',
         valueText: '${g >= 0 ? '+' : ''}${g.toStringAsFixed(1)} dB',
@@ -333,45 +666,38 @@ class _EditorScreenState extends State<EditorScreen> {
         onChanged: (n) => set(() => g = n),
       );
     }, () => g);
-    if (res == null) return;
-    _mutate(() => c.gainDb = res);
+    if (res != null) _mutate(() => c.gainDb = res);
   }
 
-  Future<void> _fade() async {
+  Future<void> _fade(bool fadeIn) async {
     final s = clipSel;
-    if (s == null) return _toast('Select a clip first');
+    if (s == null) return;
     final c = s.$2;
     final maxF = math.max(0.1, math.min(10.0, c.len / 2));
-    double fi = math.min(c.fadeIn, maxF), fo = math.min(c.fadeOut, maxF);
-    final res = await _dialog<List<double>>('Fades', (set) {
-      return Column(mainAxisSize: MainAxisSize.min, children: [
-        SliderRow(
-            text: 'Fade in',
-            valueText: '${fi.toStringAsFixed(1)}s',
-            value: fi,
-            min: 0,
-            max: maxF,
-            onChanged: (n) => set(() => fi = n)),
-        SliderRow(
-            text: 'Fade out',
-            valueText: '${fo.toStringAsFixed(1)}s',
-            value: fo,
-            min: 0,
-            max: maxF,
-            onChanged: (n) => set(() => fo = n)),
-      ]);
-    }, () => [fi, fo]);
+    double v = math.min(fadeIn ? c.fadeIn : c.fadeOut, maxF);
+    final res = await _dialog<double>(fadeIn ? 'Fade in' : 'Fade out', (set) {
+      return SliderRow(
+          text: 'Length',
+          valueText: v == 0 ? 'Off' : '${v.toStringAsFixed(1)}s',
+          value: v,
+          min: 0,
+          max: maxF,
+          onChanged: (n) => set(() => v = n));
+    }, () => v);
     if (res == null) return;
     _mutate(() {
-      c.fadeIn = res[0];
-      c.fadeOut = res[1];
+      if (fadeIn) {
+        c.fadeIn = res;
+      } else {
+        c.fadeOut = res;
+      }
     });
   }
 
   Future<void> _mixer() async {
     if (playing) await player.pause();
     if (!mounted) return;
-    _undo.add(p.encode());
+    _pushUndo();
     await Navigator.push(context, MaterialPageRoute(builder: (_) => MixerScreen(project: p)));
     setState(() => dirty = true);
     ProjectStore.save(p);
@@ -397,322 +723,459 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _export() async {
     if (playing) await player.pause();
     if (!mounted) return;
-    if (p.clipCount == 0) return _toast('Nothing to export yet');
+    if (p.clipCount == 0) {
+      _toast('Nothing to export yet');
+      return;
+    }
     final opts = await showSaveSheet(context, p.name, title: 'Export mix');
     if (opts == null || !mounted) return;
     final out = await FF.outPath(opts.name, opts.format);
     final args = buildMixArgs(p, out, opts.codecArgs());
-    if (args == null) return _toast('All tracks are muted');
+    if (args == null) {
+      _toast('All tracks are muted');
+      return;
+    }
     if (!mounted) return;
     final r = await runJob(context, 'Mixing & exporting…', (prog) => FF.run(args, totalSec: p.length, onProgress: prog));
     if (!mounted) return;
     r.ok ? showSaved(context, [out]) : showError(context, 'Export failed.', r.log);
   }
 
-  Future<void> _rename() async {
-    final ctrl = TextEditingController(text: p.name);
-    final n = await showDialog<String>(
+  Future<String?> _ask(String title, String initial) {
+    final ctrl = TextEditingController(text: initial);
+    return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: C.surface,
-        title: const Text('Project name'),
+        title: Text(title),
         content: TextField(controller: ctrl, autofocus: true),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Save'))],
       ),
     );
+  }
+
+  Future<void> _rename() async {
+    final n = await _ask('Project name', p.name);
     if (n != null && n.trim().isNotEmpty) _mutate(() => p.name = n.trim());
   }
 
   Future<void> _trackMenu(Track t) async {
+    HapticFeedback.selectionClick();
     final a = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: C.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(t.name, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _col(t))),
+          ),
           ListTile(
-              leading: const Icon(Icons.edit_rounded), title: const Text('Rename track'), onTap: () => Navigator.pop(ctx, 'rename')),
+              leading: Icon(t.mute ? Icons.volume_up_rounded : Icons.volume_off_rounded),
+              title: Text(t.mute ? 'Unmute track' : 'Mute track'),
+              onTap: () => Navigator.pop(ctx, 'mute')),
           ListTile(
-              leading: const Icon(Icons.palette_rounded), title: const Text('Change colour'), onTap: () => Navigator.pop(ctx, 'color')),
+              leading: const Icon(Icons.headphones_rounded),
+              title: Text(t.solo ? 'Stop solo' : 'Solo (hear only this track)'),
+              onTap: () => Navigator.pop(ctx, 'solo')),
           ListTile(
-              leading: const Icon(Icons.delete_rounded, color: C.amber),
+              leading: const Icon(Icons.edit_rounded), title: const Text('Rename'), onTap: () => Navigator.pop(ctx, 'rename')),
+          ListTile(
+              leading: const Icon(Icons.palette_rounded),
+              title: const Text('Change colour'),
+              onTap: () => Navigator.pop(ctx, 'color')),
+          ListTile(
+              leading: const Icon(Icons.delete_outline_rounded, color: C.amber),
               title: const Text('Delete track'),
               onTap: () => Navigator.pop(ctx, 'delete')),
         ]),
       ),
     );
     if (!mounted || a == null) return;
-    if (a == 'delete') {
-      _mutate(() {
-        p.tracks.remove(t);
-        if (selTrack == t.id) selTrack = p.tracks.isNotEmpty ? p.tracks.first.id : null;
-      });
-    } else if (a == 'color') {
-      _mutate(() => t.colorIndex = (t.colorIndex + 1) % C.trackColors.length);
-    } else {
-      final ctrl = TextEditingController(text: t.name);
-      final n = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: C.surface,
-          title: const Text('Track name'),
-          content: TextField(controller: ctrl, autofocus: true),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Save'))],
-        ),
-      );
-      if (n != null && n.trim().isNotEmpty) _mutate(() => t.name = n.trim());
+    switch (a) {
+      case 'mute':
+        _mutate(() => t.mute = !t.mute);
+      case 'solo':
+        _mutate(() => t.solo = !t.solo);
+      case 'color':
+        _mutate(() => t.colorIndex = (t.colorIndex + 1) % C.trackColors.length);
+      case 'delete':
+        _mutate(() {
+          p.tracks.remove(t);
+          if (selTrack == t.id) selTrack = p.tracks.isNotEmpty ? p.tracks.first.id : null;
+          selClip = null;
+        });
+      case 'rename':
+        final n = await _ask('Track name', t.name);
+        if (n != null && n.trim().isNotEmpty) _mutate(() => t.name = n.trim());
     }
   }
 
   // ---------- UI ----------
   @override
   Widget build(BuildContext context) {
+    final hasSel = clipSel != null;
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 0,
         title: GestureDetector(
-            onTap: _rename, child: Text(p.name, style: const TextStyle(fontSize: 17), overflow: TextOverflow.ellipsis)),
+          onTap: _rename,
+          child: Text(p.name, style: const TextStyle(fontSize: 17), overflow: TextOverflow.ellipsis),
+        ),
         actions: [
-          IconButton(icon: const Icon(Icons.undo_rounded), onPressed: _undo.isEmpty ? null : _undoLast),
+          IconButton(
+              icon: const Icon(Icons.undo_rounded), onPressed: _undo.isEmpty ? null : () => _restore(_undo, _redo)),
+          IconButton(
+              icon: const Icon(Icons.redo_rounded), onPressed: _redo.isEmpty ? null : () => _restore(_redo, _undo)),
           Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton(onPressed: _export, child: const Text('Export')),
+            padding: const EdgeInsets.only(right: 12, left: 4),
+            child: FilledButton(
+              onPressed: _export,
+              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 18)),
+              child: const Text('Export', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
           ),
         ],
       ),
       body: Column(children: [
+        Expanded(child: _timeline()),
+        Material(
+          color: const Color(0xFF141821),
+          child: InkWell(
+            onTap: _addAudio,
+            child: const SizedBox(
+              height: 44,
+              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(Icons.add_rounded, color: C.accent, size: 20),
+                SizedBox(width: 6),
+                Text('Add Audio', style: TextStyle(color: C.accent, fontWeight: FontWeight.w700)),
+              ]),
+            ),
+          ),
+        ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
           child: Row(children: [
-            IconButton(
-                icon: const Icon(Icons.zoom_out_rounded, color: C.muted),
-                onPressed: () => setState(() => pps = math.max(2.0, pps / 1.5))),
+            SizedBox(
+              width: 120,
+              child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: fmtTime(viewT, tenths: true), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  TextSpan(text: ' / ${fmtTime(p.length)}', style: const TextStyle(color: C.muted)),
+                ]),
+                style: const TextStyle(fontSize: 14, fontFeatures: [FontFeature.tabularFigures()]),
+              ),
+            ),
             const Spacer(),
-            Text(fmtTime(playhead, tenths: true), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            const SizedBox(width: 16),
-            PlayCircle(playing: playing, busy: rendering, size: 46, onTap: _togglePlay),
-            const SizedBox(width: 16),
-            Text('/ ${fmtTime(p.length, tenths: true)}', style: const TextStyle(color: C.muted, fontSize: 13)),
+            PlayCircle(playing: playing, busy: rendering, size: 52, onTap: _togglePlay),
             const Spacer(),
-            IconButton(
-                icon: const Icon(Icons.zoom_in_rounded, color: C.muted),
-                onPressed: () => setState(() => pps = math.min(400.0, pps * 1.5))),
+            Container(
+              decoration: BoxDecoration(color: C.surface2, borderRadius: BorderRadius.circular(20)),
+              child: Row(children: [
+                IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.zoom_out_rounded, size: 20),
+                    onPressed: () => _animateZoom(1 / 1.8)),
+                IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.zoom_in_rounded, size: 20),
+                    onPressed: () => _animateZoom(1.8)),
+              ]),
+            ),
           ]),
         ),
-        const Divider(height: 1, color: Color(0xFF1E222A)),
-        Expanded(child: LayoutBuilder(builder: (_, box) {
-          final laneW = box.maxWidth - _headW;
-          if (!_fitted && laneW > 0) {
-            _fitted = true;
-            pps = laneW / math.max(30, p.length + 5);
-          }
-          final contentW = math.max(laneW, (p.length + 30) * pps);
-          return SingleChildScrollView(
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              SizedBox(
-                width: _headW,
-                child: Column(children: [
-                  const SizedBox(height: _rulerH),
-                  ...p.tracks.map(_header),
-                ]),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: hScroll,
-                  scrollDirection: Axis.horizontal,
-                  child: SizedBox(
-                    width: contentW,
-                    child: Stack(children: [
-                      Column(children: [
-                        _ruler(contentW),
-                        ...p.tracks.map((t) => _lane(t, contentW)),
-                        SizedBox(
-                          height: 80,
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Padding(
-                              padding: EdgeInsets.only(left: math.max(8.0, hScrollOffset() + 8)),
-                              child: OutlinedButton.icon(
-                                onPressed: () => _mutate(() {
-                                  final t = Track(
-                                      name: 'Track ${p.tracks.length + 1}',
-                                      colorIndex: p.tracks.length % C.trackColors.length);
-                                  p.tracks.add(t);
-                                  selTrack = t.id;
-                                }),
-                                icon: const Icon(Icons.add_rounded),
-                                label: const Text('Add track'),
-                                style: OutlinedButton.styleFrom(
-                                    foregroundColor: C.muted, side: const BorderSide(color: C.border)),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ]),
-                      Positioned(
-                        left: playhead * pps - 1,
-                        top: 0,
-                        bottom: 80,
-                        child: IgnorePointer(child: Container(width: 2, color: Colors.white)),
-                      ),
-                    ]),
-                  ),
-                ),
-              ),
-            ]),
-          );
-        })),
-        _toolbar(),
+        _toolbar(hasSel),
       ]),
     );
   }
 
-  double hScrollOffset() => hScroll.hasClients ? hScroll.offset : 0;
-
-  Widget _header(Track t) {
-    final col = C.trackColors[t.colorIndex % C.trackColors.length];
-    final sel = t.id == selTrack;
-    return GestureDetector(
-      onTap: () => setState(() => selTrack = t.id),
-      onLongPress: () => _trackMenu(t),
-      child: Container(
-        height: _laneH,
-        padding: const EdgeInsets.fromLTRB(8, 10, 4, 6),
-        decoration: BoxDecoration(
-          color: sel ? const Color(0xFF181C23) : const Color(0xFF12151A),
-          border: Border(
-            bottom: const BorderSide(color: Color(0xFF1E222A)),
-            left: BorderSide(color: sel ? col : Colors.transparent, width: 3),
+  Widget _timeline() {
+    return LayoutBuilder(builder: (ctx, box) {
+      W = box.maxWidth;
+      H = box.maxHeight;
+      if (!_fitted && W > 0) {
+        _fitted = true;
+        pps = (W * 0.8 / math.max(10.0, p.length)).clamp(_minPps, _maxPps).toDouble();
+        viewT = 0;
+      }
+      final kids = <Widget>[];
+      final laneCount = p.tracks.length + (_dragId != null ? 1 : 0);
+      for (int i = 0; i < laneCount; i++) {
+        final hover = _dragId != null && _hoverLane == i;
+        final active = i < p.tracks.length && p.tracks[i].id == selTrack;
+        kids.add(Positioned(
+          key: ValueKey('lane$i'),
+          left: 0,
+          right: 0,
+          top: laneTop(i) - 3,
+          height: _laneH + 6,
+          child: IgnorePointer(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              decoration: BoxDecoration(
+                color: hover
+                    ? C.accent.withValues(alpha: 0.10)
+                    : (active ? const Color(0x0CFFFFFF) : const Color(0x05FFFFFF)),
+                border: hover ? Border.all(color: C.accent.withValues(alpha: 0.5)) : null,
+              ),
+              child: i >= p.tracks.length
+                  ? const Center(child: Text('Drop here for a new track', style: TextStyle(color: C.muted, fontSize: 12)))
+                  : null,
+            ),
           ),
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(t.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: col, fontWeight: FontWeight.w700, fontSize: 12)),
-          const Spacer(),
-          Row(children: [
-            _ms('M', t.mute, C.amber, () => _mutate(() => t.mute = !t.mute)),
-            const SizedBox(width: 4),
-            _ms('S', t.solo, C.teal, () => _mutate(() => t.solo = !t.solo)),
+        ));
+      }
+      final anySolo = p.tracks.any((t) => t.solo);
+      for (int i = 0; i < p.tracks.length; i++) {
+        final t = p.tracks[i];
+        final dim = t.mute || (anySolo && !t.solo);
+        for (final c in t.clips) {
+          final dragging = c.id == _dragId;
+          final w = math.max(8.0, c.len * pps);
+          final left = xOf(dragging ? _candStart : c.start);
+          double top = dragging ? _ptr.dy - _grabDy : laneTop(i);
+          if (!dragging && c.id == _settleId) {
+            top += _settleDy * (1 - Curves.easeOutCubic.transform(_settle.value));
+          }
+          if (!dragging && (left > W + 40 || left + w < -40)) continue;
+          kids.add(Positioned(
+            key: ValueKey('clip${c.id}'),
+            left: left,
+            top: top,
+            width: w,
+            height: _laneH,
+            child: _clipWidget(t, c, _col(t), dim: dim, lifted: dragging),
+          ));
+        }
+      }
+      for (int i = 0; i < p.tracks.length; i++) {
+        final t = p.tracks[i];
+        kids.add(Positioned(
+          key: ValueKey('chip${t.id}'),
+          left: 6,
+          top: laneTop(i) - 12,
+          child: GestureDetector(
+            onTap: () => _trackMenu(t),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                  color: const Color(0xE60E1014),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: _col(t).withValues(alpha: 0.4))),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Container(width: 6, height: 6, decoration: BoxDecoration(color: _col(t), shape: BoxShape.circle)),
+                const SizedBox(width: 5),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 90),
+                  child: Text(t.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
+                ),
+                if (t.mute) ...[const SizedBox(width: 4), const Icon(Icons.volume_off_rounded, size: 11, color: C.amber)],
+                if (t.solo) ...[const SizedBox(width: 4), const Icon(Icons.headphones_rounded, size: 11, color: C.teal)],
+              ]),
+            ),
+          ),
+        ));
+      }
+      if (p.clipCount == 0 && _dragId == null) {
+        kids.add(const Positioned.fill(
+          key: ValueKey('empty'),
+          child: IgnorePointer(
+            child: Center(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.graphic_eq_rounded, size: 44, color: C.border),
+                SizedBox(height: 10),
+                Text('Tap  + Add Audio  to start', style: TextStyle(color: C.muted)),
+              ]),
+            ),
+          ),
+        ));
+      }
+      if (_snapT != null) {
+        kids.add(Positioned(
+          key: const ValueKey('snap'),
+          left: xOf(_snapT!) - 0.75,
+          top: _rulerH,
+          bottom: 0,
+          child: IgnorePointer(child: Container(width: 1.5, color: C.teal)),
+        ));
+      }
+      kids.add(Positioned(
+        key: const ValueKey('ruler'),
+        left: 0,
+        right: 0,
+        top: 0,
+        height: _rulerH,
+        child: IgnorePointer(child: CustomPaint(painter: _RulerPainter(viewT: viewT, pps: pps))),
+      ));
+      kids.add(Positioned(
+        key: const ValueKey('playhead'),
+        left: W / 2 - 7,
+        top: _rulerH - 12,
+        bottom: 0,
+        width: 14,
+        child: IgnorePointer(
+          child: Column(children: [
+            Container(
+              width: 14,
+              height: 12,
+              decoration: const BoxDecoration(
+                color: C.accent,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(4), bottom: Radius.circular(7)),
+              ),
+            ),
+            Expanded(
+              child: Container(
+                width: 2,
+                decoration: BoxDecoration(color: C.accent, boxShadow: [
+                  BoxShadow(color: C.accent.withValues(alpha: 0.6), blurRadius: 8),
+                ]),
+              ),
+            ),
           ]),
-        ]),
-      ),
-    );
-  }
-
-  Widget _ms(String l, bool on, Color c, VoidCallback onTap) => GestureDetector(
-        onTap: onTap,
-        child: Container(
-          width: 26,
-          height: 22,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: on ? c : const Color(0xFF23272F), borderRadius: BorderRadius.circular(5)),
-          child: Text(l,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: on ? C.onAccent : C.muted)),
         ),
-      );
-
-  Widget _ruler(double w) => GestureDetector(
+      ));
+      return GestureDetector(
+        key: _tlKey,
         behavior: HitTestBehavior.opaque,
-        onTapUp: (d) => _setPlayhead(d.localPosition.dx / pps),
-        onHorizontalDragUpdate: (d) => _setPlayhead(d.localPosition.dx / pps),
-        child: SizedBox(height: _rulerH, width: w, child: CustomPaint(painter: _RulerPainter(pps))),
+        onScaleStart: _onScaleStart,
+        onScaleUpdate: _onScaleUpdate,
+        onScaleEnd: _onScaleEnd,
+        onTapUp: _onTapUp,
+        child: ClipRect(child: Stack(clipBehavior: Clip.none, children: kids)),
       );
-
-  void _setPlayhead(double t) {
-    if (playing) player.pause();
-    setState(() => playhead = t.clamp(0.0, math.max(0.0, p.length + 30)).toDouble());
+    });
   }
 
-  Widget _lane(Track t, double w) {
-    final col = C.trackColors[t.colorIndex % C.trackColors.length];
-    final dim = t.mute || (p.tracks.any((x) => x.solo) && !t.solo);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapUp: (d) {
-        setState(() {
-          selTrack = t.id;
-          selClip = null;
-        });
-        _setPlayhead(d.localPosition.dx / pps);
-      },
-      child: Container(
-        height: _laneH,
-        width: w,
-        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xFF1E222A)))),
-        child: Stack(children: t.clips.map((c) => _clip(t, c, col, dim)).toList()),
-      ),
-    );
-  }
-
-  Widget _clip(Track t, AudioClip c, Color col, bool dim) {
+  Widget _clipWidget(Track t, AudioClip c, Color col, {required bool dim, required bool lifted}) {
     final sel = c.id == selClip;
-    final w = math.max(6.0, c.len * pps);
     List<double> slice = c.peaks;
     if (c.peaks.isNotEmpty && c.srcDur > 0) {
       final a = (c.inPt / c.srcDur * c.peaks.length).floor().clamp(0, c.peaks.length - 1);
       final b = (c.outPt / c.srcDur * c.peaks.length).ceil().clamp(a + 1, c.peaks.length);
       slice = c.peaks.sublist(a, b);
     }
-    return Positioned(
-      left: c.start * pps,
-      top: 8,
-      bottom: 8,
-      width: w,
-      child: GestureDetector(
-        onTap: () => setState(() {
-          selClip = c.id;
-          selTrack = t.id;
-        }),
-        onHorizontalDragStart: sel
-            ? (_) {
-                _undo.add(p.encode());
-                if (playing) player.pause();
-              }
-            : null,
-        onHorizontalDragUpdate: sel
-            ? (d) => setState(() {
-                  c.start = math.max(0.0, c.start + d.delta.dx / pps);
-                  dirty = true;
-                })
-            : null,
-        onHorizontalDragEnd: sel ? (_) => ProjectStore.save(p) : null,
-        child: Opacity(
-          opacity: dim ? 0.35 : 1,
-          child: Container(
-            clipBehavior: Clip.hardEdge,
-            padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
+    final w = c.len * pps;
+    final body = TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutBack,
+      builder: (_, v, child) => Opacity(
+        opacity: v.clamp(0.0, 1.0),
+        child: Transform.scale(scaleY: 0.6 + 0.4 * v, child: child),
+      ),
+      child: AnimatedScale(
+        scale: lifted ? 1.05 : 1,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        child: AnimatedOpacity(
+          opacity: dim ? 0.35 : (lifted ? 0.92 : 1),
+          duration: const Duration(milliseconds: 160),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
-              color: col.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: sel ? Colors.white : col.withValues(alpha: 0.45), width: sel ? 2 : 1),
-            ),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(c.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: col)),
-              Expanded(
-                child: CustomPaint(
-                  size: Size.infinite,
-                  painter: WavePainter(peaks: slice, active: col, barWidth: 2),
-                ),
+              borderRadius: BorderRadius.circular(9),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color.lerp(col, Colors.white, 0.08)!, Color.lerp(col, Colors.black, 0.25)!],
               ),
+              border: Border.all(color: sel ? Colors.white : Colors.white.withValues(alpha: 0.12), width: sel ? 2 : 1),
+              boxShadow: [
+                if (lifted) const BoxShadow(color: Color(0x99000000), blurRadius: 18, offset: Offset(0, 10)),
+                if (sel && !lifted) BoxShadow(color: col.withValues(alpha: 0.45), blurRadius: 14),
+              ],
+            ),
+            child: Stack(children: [
+              Positioned.fill(
+                top: 4,
+                bottom: 14,
+                left: 2,
+                right: 2,
+                child: CustomPaint(
+                    painter: WavePainter(peaks: slice, active: Colors.white.withValues(alpha: 0.85), barWidth: 2)),
+              ),
+              if (c.fadeIn > 0 || c.fadeOut > 0)
+                Positioned.fill(child: CustomPaint(painter: _FadePainter(c.fadeIn * pps, c.fadeOut * pps))),
+              Positioned(
+                left: sel ? 20 : 6,
+                right: sel ? 20 : 4,
+                bottom: 2,
+                child: Text(c.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.clip,
+                    style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: Color(0xDDFFFFFF))),
+              ),
+              if (sel && !lifted && w > 30) ...[
+                Positioned(left: 0, top: 0, bottom: 0, child: _handle(c, true)),
+                Positioned(right: 0, top: 0, bottom: 0, child: _handle(c, false)),
+              ],
             ]),
           ),
         ),
       ),
     );
+    return RawGestureDetector(
+      gestures: {
+        TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+          () => TapGestureRecognizer(),
+          (r) {
+            r.onTap = () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                selClip = c.id;
+                selTrack = t.id;
+              });
+            };
+          },
+        ),
+        LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+          () => LongPressGestureRecognizer(duration: const Duration(milliseconds: 280)),
+          (r) {
+            r.onLongPressStart = (d) => _dragStart(t, c, d);
+            r.onLongPressMoveUpdate = _dragMove;
+            r.onLongPressEnd = (_) => _dragEnd();
+          },
+        ),
+      },
+      child: body,
+    );
   }
 
-  Widget _toolbar() {
-    final tools = <(String, IconData, VoidCallback, Color)>[
-      ('Insert', Icons.add_rounded, _insert, C.text),
-      ('Split', Icons.content_cut_rounded, _split, C.text),
-      ('Trim', Icons.crop_rounded, _trim, C.text),
-      ('Volume', Icons.volume_up_rounded, _volume, C.text),
-      ('Fade', Icons.trending_up_rounded, _fade, C.text),
-      ('Mixer', Icons.tune_rounded, _mixer, C.text),
-      ('Delete', Icons.delete_outline_rounded, _delete, C.amber),
+  Widget _handle(AudioClip c, bool left) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (_) => _trimBegin(c),
+        onHorizontalDragUpdate: (d) => left ? _trimLeft(c, d.delta.dx) : _trimRight(c, d.delta.dx),
+        onHorizontalDragEnd: (_) => _trimEnd(),
+        child: Container(
+          width: 18,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.horizontal(
+              left: Radius.circular(left ? 7 : 0),
+              right: Radius.circular(left ? 0 : 7),
+            ),
+          ),
+          child: Icon(left ? Icons.chevron_right_rounded : Icons.chevron_left_rounded,
+              size: 16, color: _trimming ? C.accent : const Color(0xFF2A2F38)),
+        ),
+      );
+
+  Widget _toolbar(bool hasSel) {
+    final tools = <(String, IconData, VoidCallback, bool, Color)>[
+      ('Split', Icons.content_cut_rounded, _split, false, C.text),
+      ('Delete', Icons.delete_outline_rounded, _delete, true, C.amber),
+      ('Trim', Icons.crop_rounded, _trimDialog, true, C.text),
+      ('Volume', Icons.volume_up_rounded, _volume, true, C.text),
+      ('Fade In', Icons.trending_up_rounded, () => _fade(true), true, C.text),
+      ('Fade Out', Icons.trending_down_rounded, () => _fade(false), true, C.text),
+      ('Duplicate', Icons.copy_rounded, _duplicate, true, C.text),
+      ('Mixer', Icons.tune_rounded, _mixer, false, C.text),
     ];
     return Container(
       decoration: const BoxDecoration(
@@ -721,24 +1184,30 @@ class _EditorScreenState extends State<EditorScreen> {
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: tools
-                .map((t) => InkWell(
-                      onTap: t.$3,
-                      borderRadius: BorderRadius.circular(10),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                        child: Column(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(t.$2, color: t.$4, size: 22),
-                          const SizedBox(height: 4),
-                          Text(t.$1, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
-                        ]),
-                      ),
-                    ))
-                .toList(),
+        child: SizedBox(
+          height: 70,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            children: tools.map((t) {
+              final enabled = !t.$4 || hasSel;
+              return AnimatedOpacity(
+                duration: const Duration(milliseconds: 200),
+                opacity: enabled ? 1 : 0.3,
+                child: InkWell(
+                  onTap: enabled ? t.$3 : null,
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    width: 64,
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(t.$2, color: t.$5, size: 22),
+                      const SizedBox(height: 5),
+                      Text(t.$1, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                    ]),
+                  ),
+                ),
+              );
+            }).toList(),
           ),
         ),
       ),
@@ -746,25 +1215,81 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 }
 
-class _RulerPainter extends CustomPainter {
-  final double pps;
-  _RulerPainter(this.pps);
+class _FadePainter extends CustomPainter {
+  final double inW, outW;
+  _FadePainter(this.inW, this.outW);
   @override
-  void paint(Canvas canvas, Size size) {
-    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
-    final step = steps.firstWhere((s) => s * pps >= 60, orElse: () => 600);
-    final line = Paint()..color = C.border;
-    final tp = TextPainter(textDirection: TextDirection.ltr);
-    for (double t = 0; t * pps < size.width; t += step) {
-      final x = t * pps;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), line);
-      tp.text = TextSpan(text: fmtTime(t), style: const TextStyle(color: C.muted, fontSize: 10));
-      tp.layout();
-      tp.paint(canvas, Offset(x + 3, 8));
+  void paint(Canvas canvas, Size s) {
+    final shade = Paint()..color = const Color(0x66000000);
+    final line = Paint()
+      ..color = Colors.white70
+      ..strokeWidth = 1.2;
+    if (inW > 0) {
+      final w = math.min(inW, s.width);
+      canvas.drawPath(
+          Path()
+            ..moveTo(0, 0)
+            ..lineTo(w, 0)
+            ..lineTo(0, s.height)
+            ..close(),
+          shade);
+      canvas.drawLine(Offset(0, s.height), Offset(w, 0), line);
     }
-    canvas.drawLine(Offset(0, size.height - 0.5), Offset(size.width, size.height - 0.5), line);
+    if (outW > 0) {
+      final w = math.min(outW, s.width);
+      canvas.drawPath(
+          Path()
+            ..moveTo(s.width, 0)
+            ..lineTo(s.width - w, 0)
+            ..lineTo(s.width, s.height)
+            ..close(),
+          shade);
+      canvas.drawLine(Offset(s.width - w, 0), Offset(s.width, s.height), line);
+    }
   }
 
   @override
-  bool shouldRepaint(covariant _RulerPainter o) => o.pps != pps;
+  bool shouldRepaint(covariant _FadePainter o) => o.inW != inW || o.outW != outW;
+}
+
+class _RulerPainter extends CustomPainter {
+  final double viewT, pps;
+  _RulerPainter({required this.viewT, required this.pps});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = C.bg);
+    const steps = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0];
+    final major = steps.firstWhere((s) => s * pps >= 70, orElse: () => 1200.0);
+    final minor = major / ((major == 15 || major == 30 || major == 60 || major == 120) ? 6 : 5);
+    final t0 = viewT - size.width / 2 / pps;
+    final t1 = viewT + size.width / 2 / pps;
+    final tick = Paint()
+      ..color = const Color(0xFF3A404B)
+      ..strokeWidth = 1;
+    final majorTick = Paint()
+      ..color = const Color(0xFF6B7280)
+      ..strokeWidth = 1;
+    final tp = TextPainter(textDirection: TextDirection.ltr);
+    int k = (math.max(0.0, t0) / minor).floor();
+    while (k * minor <= t1) {
+      final t = k * minor;
+      k++;
+      final x = size.width / 2 + (t - viewT) * pps;
+      final r = t / major;
+      final isMajor = (r - r.round()).abs() < 1e-6;
+      canvas.drawLine(Offset(x, size.height - (isMajor ? 12 : 6)), Offset(x, size.height), isMajor ? majorTick : tick);
+      if (isMajor) {
+        final label = major < 1 ? '${t.toStringAsFixed(1)}s' : (t < 60 ? '${t.round()}s' : fmtTime(t));
+        tp.text = TextSpan(text: label, style: const TextStyle(color: C.muted, fontSize: 10));
+        tp.layout();
+        tp.paint(canvas, Offset(x - tp.width / 2, 4));
+      }
+    }
+    canvas.drawLine(
+        Offset(0, size.height - 0.5), Offset(size.width, size.height - 0.5), Paint()..color = const Color(0xFF1E222A));
+  }
+
+  @override
+  bool shouldRepaint(covariant _RulerPainter o) => o.viewT != viewT || o.pps != pps;
 }
