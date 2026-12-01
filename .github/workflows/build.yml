@@ -28,6 +28,7 @@ jobs:
       - name: Generate Android project
         run: |
           flutter create --platforms=android --org com.suraj --project-name audio_studio .
+          mkdir -p ~/.android && cp ci/debug.keystore ~/.android/debug.keystore
           rm -rf test
           cp -r ci/android/. android/
           GRADLE=android/app/build.gradle.kts
