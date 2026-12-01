@@ -293,12 +293,12 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
   }
 
   // ---------- clip drag (long press) ----------
-  void _dragStart(Track t, AudioClip c, LongPressStartDetails d) {
+  void _dragStart(Track t, AudioClip c, Offset global) {
     if (playing) player.pause();
     _fling.stop();
     HapticFeedback.mediumImpact();
     _pushUndo();
-    final local = _toLocal(d.globalPosition);
+    final local = _toLocal(global);
     final li = p.tracks.indexOf(t);
     _snapTargets = <double>[
       0.0,
@@ -318,8 +318,8 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
     });
   }
 
-  void _dragMove(LongPressMoveUpdateDetails d) {
-    _ptr = _toLocal(d.globalPosition);
+  void _dragMove(Offset global) {
+    _ptr = _toLocal(global);
     final dir = _ptr.dx < 48 ? -1 : (_ptr.dx > W - 48 ? 1 : 0);
     if (dir != _edgeDir) {
       _edgeDir = dir;
@@ -406,7 +406,12 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
   }
 
   // ---------- trim handles ----------
-  void _trimBegin(AudioClip c) {
+  String? _trimClipId;
+  bool _trimLeftSide = true;
+
+  void _trimBegin(AudioClip c, bool left) {
+    _trimClipId = c.id;
+    _trimLeftSide = left;
     if (playing) player.pause();
     _pushUndo();
     HapticFeedback.selectionClick();
@@ -841,7 +846,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       body: Column(children: [
         Expanded(child: _timeline()),
         Material(
-          color: const Color(0xFF141821),
+          color: C.surface,
           child: InkWell(
             onTap: _addAudio,
             child: const SizedBox(
@@ -960,7 +965,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
-                  color: const Color(0xE60E1014),
+                  color: const Color(0xE60A0F2C),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: _col(t).withValues(alpha: 0.4))),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1003,6 +1008,8 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
           child: IgnorePointer(child: Container(width: 1.5, color: C.teal)),
         ));
       }
+      final tip = _tooltip();
+      if (tip != null) kids.add(tip);
       kids.add(Positioned(
         key: const ValueKey('ruler'),
         left: 0,
@@ -1048,6 +1055,52 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
         child: ClipRect(child: Stack(clipBehavior: Clip.none, children: kids)),
       );
     });
+  }
+
+  String _fmt2(double t) {
+    final m = t ~/ 60;
+    final s = t - m * 60;
+    return '$m:${s.toStringAsFixed(2).padLeft(5, '0')}';
+  }
+
+  /// Small white label that follows a clip while it is moved or trimmed.
+  Widget? _tooltip() {
+    String? text;
+    double? x, y;
+    if (_dragId != null) {
+      final dc = _findClip(_dragId);
+      if (dc == null) return null;
+      final lane = _hoverLane >= p.tracks.length ? 'New track' : 'Track ${_hoverLane + 1}';
+      text = '$lane · ${_fmt2(_candStart)}';
+      x = xOf(_candStart);
+      y = _ptr.dy - _grabDy - 34;
+    } else if (_trimming && _trimClipId != null) {
+      final dc = _findClip(_trimClipId);
+      if (dc == null) return null;
+      final (t, c) = dc;
+      text = _trimLeftSide ? 'Start trim ${_fmt2(c.inPt)}' : 'End trim ${_fmt2(c.outPt)}';
+      x = xOf(_trimLeftSide ? c.start : c.end) - (_trimLeftSide ? 0 : 120);
+      y = laneTop(p.tracks.indexOf(t)) - 34;
+    }
+    if (text == null) return null;
+    return Positioned(
+      key: const ValueKey('tooltip'),
+      left: x!.clamp(4.0, math.max(4.0, W - 160)),
+      top: math.max(_rulerH + 2, y!),
+      child: IgnorePointer(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 12, offset: Offset(0, 4))],
+          ),
+          child: Text(text,
+              style: const TextStyle(
+                  color: C.bg, fontWeight: FontWeight.w800, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
+        ),
+      ),
+    );
   }
 
   Widget _clipWidget(Track t, AudioClip c, Color col, {required bool dim, required bool lifted}) {
@@ -1137,11 +1190,25 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
         LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
           () => LongPressGestureRecognizer(duration: const Duration(milliseconds: 280)),
           (r) {
-            r.onLongPressStart = (d) => _dragStart(t, c, d);
-            r.onLongPressMoveUpdate = _dragMove;
+            r.onLongPressStart = (d) => _dragStart(t, c, d.globalPosition);
+            r.onLongPressMoveUpdate = (d) => _dragMove(d.globalPosition);
             r.onLongPressEnd = (_) => _dragEnd();
           },
         ),
+        // a selected clip can be grabbed and moved straight away, in any direction
+        if (sel)
+          PanGestureRecognizer: GestureRecognizerFactoryWithHandlers<PanGestureRecognizer>(
+            () => PanGestureRecognizer(),
+            (r) {
+              r.dragStartBehavior = DragStartBehavior.down;
+              r.onStart = (d) => _dragStart(t, c, d.globalPosition);
+              r.onUpdate = (d) => _dragMove(d.globalPosition);
+              r.onEnd = (_) => _dragEnd();
+              r.onCancel = () {
+                if (_dragId != null) _dragEnd();
+              };
+            },
+          ),
       },
       child: body,
     );
@@ -1149,7 +1216,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
 
   Widget _handle(AudioClip c, bool left) => GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: (_) => _trimBegin(c),
+        onHorizontalDragStart: (_) => _trimBegin(c, left),
         onHorizontalDragUpdate: (d) => left ? _trimLeft(c, d.delta.dx) : _trimRight(c, d.delta.dx),
         onHorizontalDragEnd: (_) => _trimEnd(),
         child: Container(
@@ -1179,8 +1246,8 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
     ];
     return Container(
       decoration: const BoxDecoration(
-        color: Color(0xFF12151A),
-        border: Border(top: BorderSide(color: Color(0xFF1E222A))),
+        color: C.bgDeep,
+        border: Border(top: BorderSide(color: C.line)),
       ),
       child: SafeArea(
         top: false,
@@ -1287,7 +1354,7 @@ class _RulerPainter extends CustomPainter {
       }
     }
     canvas.drawLine(
-        Offset(0, size.height - 0.5), Offset(size.width, size.height - 0.5), Paint()..color = const Color(0xFF1E222A));
+        Offset(0, size.height - 0.5), Offset(size.width, size.height - 0.5), Paint()..color = C.line);
   }
 
   @override

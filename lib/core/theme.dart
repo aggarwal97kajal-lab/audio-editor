@@ -1,19 +1,31 @@
 import 'package:flutter/material.dart';
 
 class C {
-  static const bg = Color(0xFF0E1014);
-  static const surface = Color(0xFF171A21);
-  static const surface2 = Color(0xFF1A1D24);
-  static const border = Color(0xFF2A2F38);
-  static const text = Color(0xFFEDEFF3);
-  static const muted = Color(0xFF8A909C);
+  static const bg = Color(0xFF0B1030);
+  static const bgDeep = Color(0xFF080C24);
+  static const surface = Color(0xFF161C45);
+  static const surface2 = Color(0xFF1C2350);
+  static const border = Color(0xFF2B3366);
+  static const line = Color(0xFF1F2652);
+  static const text = Color(0xFFEEF1FA);
+  static const muted = Color(0xFF8C93B5);
   static const accent = Color(0xFFFF5A5F);
-  static const onAccent = Color(0xFF2A0607);
+  static const accent2 = Color(0xFFFF4A57);
+  static const onAccent = Colors.white;
+  static const green = Color(0xFF4BE38A);
+  static const cyan = Color(0xFF2EE6F0);
+  static const magenta = Color(0xFFF062F5);
+  static const accentGrad = LinearGradient(colors: [Color(0xFFFF6B6F), accent2]);
+  static const bgGrad = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0xFF0A0F2C), Color(0xFF0E1438), Color(0xFF181C50)],
+  );
   static const amber = Color(0xFFFFC24D);
-  static const teal = Color(0xFF3DD6C4);
+  static const teal = Color(0xFF3EE8E0);
   static const violet = Color(0xFFB48CFF);
   static const blue = Color(0xFF4DA3FF);
-  static const trackColors = [teal, accent, violet, amber, blue, Color(0xFF7BE07B)];
+  static const trackColors = [accent, teal, magenta, amber, blue, green];
 }
 
 ThemeData buildTheme() {
@@ -44,11 +56,13 @@ ThemeData buildTheme() {
     ),
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.selected) ? C.onAccent : C.muted),
+          (s) => s.contains(WidgetState.selected) ? Colors.white : C.muted),
       trackColor: WidgetStateProperty.resolveWith(
           (s) => s.contains(WidgetState.selected) ? C.accent : C.border),
       trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
     ),
+    bottomSheetTheme: const BottomSheetThemeData(backgroundColor: C.surface),
+    dividerColor: C.line,
     snackBarTheme: const SnackBarThemeData(
       backgroundColor: C.surface2,
       contentTextStyle: TextStyle(color: C.text),

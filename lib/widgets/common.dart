@@ -35,7 +35,7 @@ class Box extends StatelessWidget {
             padding: padding,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFF23272F)),
+              border: Border.all(color: C.surface2),
             ),
             child: child,
           ),
@@ -50,30 +50,36 @@ class Btn extends StatelessWidget {
   final IconData? icon;
   const Btn(this.text, {super.key, this.onTap, this.primary = true, this.icon});
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 52,
-        child: Material(
-          color: onTap == null ? C.border : (primary ? C.accent : C.surface2),
-          borderRadius: BorderRadius.circular(14),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: onTap,
-            child: Center(
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                if (icon != null) ...[
-                  Icon(icon, size: 20, color: primary ? C.onAccent : C.text),
-                  const SizedBox(width: 6)
-                ],
-                Text(text,
-                    style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: onTap == null ? C.muted : (primary ? C.onAccent : C.text))),
-              ]),
-            ),
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final fg = !enabled ? C.muted : (primary ? Colors.white : C.text);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      height: 54,
+      decoration: BoxDecoration(
+        gradient: enabled && primary ? C.accentGrad : null,
+        color: enabled && primary ? null : (primary ? C.border : C.surface2),
+        borderRadius: BorderRadius.circular(16),
+        border: primary ? null : Border.all(color: C.border),
+        boxShadow: enabled && primary
+            ? [BoxShadow(color: C.accent.withValues(alpha: 0.35), blurRadius: 20, offset: const Offset(0, 8))]
+            : null,
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Center(
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (icon != null) ...[Icon(icon, size: 20, color: fg), const SizedBox(width: 6)],
+              Text(text, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: fg)),
+            ]),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class ChoiceRow<T> extends StatelessWidget {
@@ -100,7 +106,7 @@ class ChoiceRow<T> extends StatelessWidget {
               ),
               child: Text(label(v),
                   style: TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600, color: on ? C.onAccent : C.text)),
+                      fontSize: 13, fontWeight: FontWeight.w600, color: on ? Colors.white : C.text)),
             ),
           );
         }).toList(),

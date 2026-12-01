@@ -187,3 +187,78 @@ String baseName(String path) {
 String fileName(String path) => path.split('/').last;
 
 double dbToLin(double db) => math.pow(10, db / 20).toDouble();
+
+class MediaInfo {
+  final double dur;
+  final int size;
+  final String? codec;
+  final int? sampleRate;
+  final int? channels;
+  final int? bitrateKbps;
+  final bool hasVideo;
+  MediaInfo(this.dur, this.size, this.codec, this.sampleRate, this.channels, this.bitrateKbps, this.hasVideo);
+
+  String describe() {
+    final parts = <String>[];
+    if (codec != null) parts.add(codec!.toUpperCase());
+    if (sampleRate != null) parts.add('${(sampleRate! / 1000).toStringAsFixed(sampleRate! % 1000 == 0 ? 0 : 1)} kHz');
+    if (channels != null) parts.add(channels == 1 ? 'Mono' : channels == 2 ? 'Stereo' : '$channels ch');
+    if (bitrateKbps != null) parts.add('$bitrateKbps kbps');
+    return parts.isEmpty ? 'Unknown' : parts.join(' · ');
+  }
+
+  /// Extension that fits the audio codec when copying without re-encoding.
+  String get copyExt {
+    final c = (codec ?? '').toLowerCase();
+    if (c == 'aac') return 'm4a';
+    if (c == 'mp3') return 'mp3';
+    if (c == 'opus' || c == 'vorbis') return 'ogg';
+    if (c == 'flac') return 'flac';
+    if (c.startsWith('pcm')) return 'wav';
+    return 'mka';
+  }
+}
+
+Future<MediaInfo> mediaInfo(String path) async {
+    double dur = 0;
+    String? codec;
+    int? sr, ch, br;
+    bool video = false;
+    int size = 0;
+    try {
+      size = File(path).lengthSync();
+    } catch (_) {}
+    try {
+      final s = await FFprobeKit.getMediaInformation(path);
+      final mi = s.getMediaInformation();
+      if (mi != null) {
+        dur = double.tryParse(mi.getDuration() ?? '') ?? 0;
+        for (final st in mi.getStreams()) {
+          final type = st.getType();
+          if (type == 'video') {
+            final c = (st.getCodec() ?? '').toLowerCase();
+            if (c != 'mjpeg' && c != 'png') video = true;
+          }
+          if (type == 'audio' && codec == null) {
+            codec = st.getCodec();
+            sr = int.tryParse(st.getSampleRate() ?? '');
+            final props = st.getAllProperties();
+            final chv = props?['channels'];
+            ch = chv is int ? chv : int.tryParse('${chv ?? ''}');
+            final b = int.tryParse(st.getBitrate() ?? '');
+            if (b != null) br = (b / 1000).round();
+          }
+        }
+        if (br == null) {
+          final b = int.tryParse(mi.getBitrate() ?? '');
+          if (b != null && !video) br = (b / 1000).round();
+        }
+      }
+    } catch (_) {}
+    return MediaInfo(dur, size, codec, sr, ch, br, video);
+  }
+
+String fmtSize(num bytes) {
+  if (bytes >= 1024 * 1024) return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+  return '${(bytes / 1024).round()} KB';
+}

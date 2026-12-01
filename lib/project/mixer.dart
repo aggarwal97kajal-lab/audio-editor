@@ -130,7 +130,7 @@ class _MixerScreenState extends State<MixerScreen> {
           width: 28,
           height: 24,
           alignment: Alignment.center,
-          decoration: BoxDecoration(color: on ? c : const Color(0xFF23272F), borderRadius: BorderRadius.circular(6)),
+          decoration: BoxDecoration(color: on ? c : C.surface2, borderRadius: BorderRadius.circular(6)),
           child: Text(l, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: on ? C.onAccent : C.muted)),
         ),
       );

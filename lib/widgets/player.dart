@@ -15,7 +15,11 @@ class PlayCircle extends StatelessWidget {
         child: Container(
           width: size,
           height: size,
-          decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
+          decoration: BoxDecoration(
+            gradient: C.accentGrad,
+            shape: BoxShape.circle,
+            boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.4), blurRadius: 18, offset: const Offset(0, 6))],
+          ),
           child: busy
               ? const Padding(
                   padding: EdgeInsets.all(16),
