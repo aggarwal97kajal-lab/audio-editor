@@ -1,0 +1,77 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project
+        run: |
+          flutter create --platforms=android --org com.suraj --project-name audio_studio .
+          rm -rf test
+          cp -r ci/android/. android/
+          GRADLE=android/app/build.gradle.kts
+          if [ -f "$GRADLE" ]; then
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' $GRADLE
+            sed -i '/signingConfig = signingConfigs.getByName("debug")/a\            isMinifyEnabled = false\n            isShrinkResources = false' $GRADLE
+          else
+            GRADLE=android/app/build.gradle
+            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/; s/minSdk = flutter.minSdkVersion/minSdk = 24/' $GRADLE
+            sed -i '/signingConfig signingConfigs.debug/a\            minifyEnabled false\n            shrinkResources false' $GRADLE
+          fi
+          cat $GRADLE
+
+      - name: Get packages
+        run: flutter pub get 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+
+      - name: Analyze
+        run: |
+          set -o pipefail
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee -a build.log
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          flutter build apk --release --target-platform android-arm64 2>&1 | tee -a build.log
+          cp build/app/outputs/flutter-apk/app-release.apk AudioStudio.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Audio Studio build ${{ github.run_number }}
+          body: Download AudioStudio.apk below and install it on your phone.
+          files: AudioStudio.apk
+          make_latest: true
+
+      - name: Save log on failure
+        if: failure()
+        run: |
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          cp build.log /tmp/build.log || echo "no log" > /tmp/build.log
+          git checkout --orphan ci-log
+          git rm -rf --cached . > /dev/null
+          cp /tmp/build.log build.log
+          git add build.log
+          git commit -m "build log ${{ github.run_number }}"
+          git push -f origin ci-log
