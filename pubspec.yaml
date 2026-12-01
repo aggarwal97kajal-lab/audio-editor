@@ -1,0 +1,22 @@
+name: audio_studio
+description: Personal audio editor - trim, split, merge, multi-track, mix, volume, noise.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ffmpeg_kit_flutter_new_audio: ^2.5.7
+  file_picker: ^10.3.3
+  just_audio: ^0.10.5
+  path_provider: ^2.1.5
+  share_plus: ^10.1.4
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

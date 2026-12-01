@@ -1,0 +1,189 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_audio/ffprobe_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
+import 'package:path_provider/path_provider.dart';
+
+class FFResult {
+  final bool ok;
+  final String log;
+  FFResult(this.ok, this.log);
+}
+
+/// Export settings chosen in the save sheet.
+class ExportOpts {
+  final String name;
+  final String format; // mp3 wav m4a aac flac ogg
+  final String quality; // 128 192 320 same
+  ExportOpts(this.name, this.format, this.quality);
+
+  List<String> codecArgs() {
+    final kbps = quality == 'same' ? null : quality;
+    switch (format) {
+      case 'wav':
+        return ['-c:a', 'pcm_s16le'];
+      case 'flac':
+        return ['-c:a', 'flac'];
+      case 'm4a':
+      case 'aac':
+        return ['-c:a', 'aac', '-b:a', '${kbps ?? '256'}k'];
+      case 'ogg':
+        return ['-c:a', 'libvorbis', '-b:a', '${kbps ?? '256'}k'];
+      case 'mp3':
+      default:
+        return kbps == null ? ['-c:a', 'libmp3lame', '-q:a', '0'] : ['-c:a', 'libmp3lame', '-b:a', '${kbps}k'];
+    }
+  }
+}
+
+class FF {
+  static Directory? _out;
+  static Directory? _tmp;
+
+  /// Runs ffmpeg with an argument list (no shell quoting problems with file names).
+  static Future<FFResult> run(List<String> args,
+      {double totalSec = 0, void Function(double)? onProgress}) async {
+    final done = Completer<FFResult>();
+    await FFmpegKit.executeWithArgumentsAsync(
+      ['-y', '-hide_banner', ...args],
+      (session) async {
+        final rc = await session.getReturnCode();
+        final ok = ReturnCode.isSuccess(rc);
+        String log = '';
+        if (!ok) log = (await session.getAllLogsAsString()) ?? '';
+        if (!done.isCompleted) done.complete(FFResult(ok, log));
+      },
+      null,
+      (stats) {
+        if (totalSec > 0 && onProgress != null) {
+          final t = stats.getTime() / 1000.0;
+          onProgress((t / totalSec).clamp(0.0, 1.0).toDouble());
+        }
+      },
+    );
+    return done.future;
+  }
+
+  static Future<void> cancel() => FFmpegKit.cancel();
+
+  static Future<double> duration(String path) async {
+    try {
+      final s = await FFprobeKit.getMediaInformation(path);
+      final d = s.getMediaInformation()?.getDuration();
+      if (d != null) return double.tryParse(d) ?? 0;
+    } catch (_) {}
+    return 0;
+  }
+
+  /// Returns normalised peak values (0..1) for drawing a waveform.
+  static Future<List<double>> peaks(String path, {int buckets = 600, double? start, double? length}) async {
+    final raw = await tempPath('wave', 'raw');
+    final args = <String>[];
+    if (start != null) args.addAll(['-ss', start.toStringAsFixed(3)]);
+    args.addAll(['-i', path]);
+    if (length != null) args.addAll(['-t', length.toStringAsFixed(3)]);
+    args.addAll(['-vn', '-ac', '1', '-ar', '4000', '-f', 's16le', '-acodec', 'pcm_s16le', raw]);
+    final r = await run(args);
+    if (!r.ok) return List<double>.filled(buckets, 0.05);
+    final bytes = await File(raw).readAsBytes();
+    try {
+      File(raw).deleteSync();
+    } catch (_) {}
+    final bd = ByteData.sublistView(bytes);
+    final n = bytes.length ~/ 2;
+    if (n == 0) return List<double>.filled(buckets, 0.05);
+    final per = math.max(1, n ~/ buckets);
+    final out = <double>[];
+    double maxV = 1;
+    for (int b = 0; b < buckets; b++) {
+      final from = b * per;
+      if (from >= n) break;
+      final to = math.min(n, from + per);
+      int m = 0;
+      for (int i = from; i < to; i++) {
+        final v = bd.getInt16(i * 2, Endian.little).abs();
+        if (v > m) m = v;
+      }
+      out.add(m.toDouble());
+      if (m > maxV) maxV = m.toDouble();
+    }
+    return out.map((v) => (v / maxV).clamp(0.03, 1.0).toDouble()).toList();
+  }
+
+  static Future<Directory> tmpDir() async {
+    if (_tmp != null) return _tmp!;
+    final d = Directory('${(await getTemporaryDirectory()).path}/work');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return _tmp = d;
+  }
+
+  static Future<String> tempPath(String prefix, String ext) async {
+    final d = await tmpDir();
+    return '${d.path}/${prefix}_${DateTime.now().microsecondsSinceEpoch}.$ext';
+  }
+
+  /// Output folder: Music/Audio Studio if writable, else the app's own folder.
+  static Future<Directory> outDir() async {
+    if (_out != null) return _out!;
+    final candidates = <Directory>[Directory('/storage/emulated/0/Music/Audio Studio')];
+    final ext = await getExternalStorageDirectory();
+    if (ext != null) candidates.add(Directory('${ext.path}/Audio Studio'));
+    candidates.add(Directory('${(await getApplicationDocumentsDirectory()).path}/Audio Studio'));
+    for (final d in candidates) {
+      try {
+        if (!d.existsSync()) d.createSync(recursive: true);
+        final probe = File('${d.path}/.probe_${DateTime.now().millisecondsSinceEpoch}.mp3');
+        probe.writeAsStringSync('x');
+        probe.deleteSync();
+        return _out = d;
+      } catch (_) {}
+    }
+    return _out = candidates.last;
+  }
+
+  static Future<String> outPath(String name, String ext) async {
+    final d = await outDir();
+    final safe = name.trim().isEmpty ? 'audio' : name.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    var p = '${d.path}/$safe.$ext';
+    int i = 2;
+    while (File(p).existsSync()) {
+      p = '${d.path}/${safe}_$i.$ext';
+      i++;
+    }
+    return p;
+  }
+
+  static Future<List<File>> outputs() async {
+    final d = await outDir();
+    if (!d.existsSync()) return [];
+    final files = d
+        .listSync()
+        .whereType<File>()
+        .where((f) => !f.path.split('/').last.startsWith('.'))
+        .toList();
+    files.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+    return files;
+  }
+}
+
+String fmtTime(double sec, {bool tenths = false}) {
+  if (sec.isNaN || sec < 0) sec = 0;
+  final m = sec ~/ 60;
+  final s = sec - m * 60;
+  if (tenths) return '$m:${s.toStringAsFixed(1).padLeft(4, '0')}';
+  return '$m:${s.floor().toString().padLeft(2, '0')}';
+}
+
+String baseName(String path) {
+  final n = path.split('/').last;
+  final i = n.lastIndexOf('.');
+  return i > 0 ? n.substring(0, i) : n;
+}
+
+String fileName(String path) => path.split('/').last;
+
+double dbToLin(double db) => math.pow(10, db / 20).toDouble();
