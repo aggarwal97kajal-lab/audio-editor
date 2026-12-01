@@ -34,7 +34,7 @@ class AudioClip {
 
   double get len => outPt - inPt;
   double get end => start + len;
-  String get name => baseName(path);
+  String get name => baseName(path).replaceFirst(RegExp(r'^\d{10,}_'), '');
 
   Map<String, dynamic> toJson() => {
         'id': id,

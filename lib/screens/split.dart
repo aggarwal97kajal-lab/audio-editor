@@ -116,7 +116,7 @@ class _SplitScreenState extends State<SplitScreen> {
   @override
   Widget build(BuildContext context) {
     final segs = peaks == null ? <List<double>>[] : segments;
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Split'),
       body: peaks == null
           ? const WaveLoading(height: 300)

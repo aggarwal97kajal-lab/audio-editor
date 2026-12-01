@@ -262,3 +262,17 @@ String fmtSize(num bytes) {
   if (bytes >= 1024 * 1024) return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
   return '${(bytes / 1024).round()} KB';
 }
+
+/// Starts ffmpeg and returns its session id (so it can be cancelled) plus a future for the result.
+Future<(int, Future<FFResult>)> ffStart(List<String> args) async {
+  final done = Completer<FFResult>();
+  final session = await FFmpegKit.executeWithArgumentsAsync(['-y', '-hide_banner', ...args], (s) async {
+    final rc = await s.getReturnCode();
+    final ok = ReturnCode.isSuccess(rc);
+    final log = ok ? '' : ((await s.getAllLogsAsString()) ?? '');
+    if (!done.isCompleted) done.complete(FFResult(ok, log));
+  });
+  return (session.getSessionId() ?? 0, done.future);
+}
+
+Future<void> ffCancel(int id) => FFmpegKit.cancel(id);

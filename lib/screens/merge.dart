@@ -128,7 +128,7 @@ class _MergeScreenState extends State<MergeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Merge', actions: [
         IconButton(
           icon: const Icon(Icons.add_rounded),

@@ -131,7 +131,7 @@ class _VideoToMp3State extends State<VideoToMp3Screen> {
   Widget build(BuildContext context) {
     final i = info;
     final lossy = format == 'mp3' || format == 'm4a';
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Video to MP3'),
       body: i == null
           ? _loading()
@@ -280,7 +280,7 @@ class _FormatState extends State<FormatScreen> {
   @override
   Widget build(BuildContext context) {
     final i = info;
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Format Converter'),
       body: i == null
           ? _loading()
@@ -472,7 +472,7 @@ class _CompressState extends State<CompressScreen> {
   @override
   Widget build(BuildContext context) {
     final i = info;
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Compressor'),
       body: i == null
           ? _loading()

@@ -22,7 +22,7 @@ class _MixerScreenState extends State<MixerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Mix'),
       body: ListView(padding: const EdgeInsets.symmetric(horizontal: 18), children: [
         Text(p.name, style: const TextStyle(color: C.muted, fontSize: 13)),

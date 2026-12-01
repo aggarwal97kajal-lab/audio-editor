@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -56,7 +57,8 @@ Future<Project?> createProject(BuildContext context, List<String> paths, {bool o
 class EditorScreen extends StatefulWidget {
   final Project project;
   final String? hint;
-  const EditorScreen({super.key, required this.project, this.hint});
+  final bool autoPlay;
+  const EditorScreen({super.key, required this.project, this.hint, this.autoPlay = false});
   @override
   State<EditorScreen> createState() => _EditorScreenState();
 }
@@ -131,6 +133,12 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       final pl = s.playing && !done;
       if (mounted && pl != playing) setState(() => playing = pl);
     });
+    _scheduleRender(delayMs: 0);
+    if (widget.autoPlay) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _togglePlay();
+      });
+    }
     if (widget.hint != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(widget.hint!)));
@@ -143,6 +151,8 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
     _posSub?.cancel();
     _stateSub?.cancel();
     _edgeTimer?.cancel();
+    _renderDebounce?.cancel();
+    if (_renderSession != null) ffCancel(_renderSession!);
     _fling.dispose();
     _zoom.dispose();
     _settle.dispose();
@@ -193,6 +203,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       dirty = true;
     });
     ProjectStore.save(p);
+    _scheduleRender();
   }
 
   void _restore(List<String> from, List<String> to) {
@@ -206,6 +217,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       if (clipSel == null) selClip = null;
     });
     ProjectStore.save(p);
+    _scheduleRender();
   }
 
   void _toast(String s) => ScaffoldMessenger.of(context)
@@ -221,6 +233,52 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
   }
 
   // ---------- playback ----------
+  // The mix is rebuilt in the background shortly after every edit, so Play starts instantly.
+  int _renderGen = 0;
+  Timer? _renderDebounce;
+  Future<void>? _renderFuture;
+  int? _renderSession;
+
+  void _scheduleRender({int delayMs = 350}) {
+    _renderDebounce?.cancel();
+    _renderDebounce = Timer(Duration(milliseconds: delayMs), () => _renderFuture = _renderMix());
+  }
+
+  Future<void> _renderMix() async {
+    final gen = ++_renderGen;
+    if (_renderSession != null) {
+      ffCancel(_renderSession!);
+      _renderSession = null;
+    }
+    if (p.clipCount == 0) return;
+    final out = await FF.tempPath('preview', 'wav');
+    final args = buildMixArgs(p, out, ['-c:a', 'pcm_s16le']);
+    if (args == null) return;
+    final (id, fut) = await ffStart(args);
+    _renderSession = id;
+    final r = await fut;
+    if (_renderSession == id) _renderSession = null;
+    if (gen != _renderGen || !r.ok || !mounted) {
+      try {
+        File(out).deleteSync();
+      } catch (_) {}
+      return;
+    }
+    final old = mixPath;
+    if (!playing) {
+      try {
+        await player.setFilePath(out);
+      } catch (_) {}
+    }
+    mixPath = out;
+    dirty = false;
+    if (old != null && old != out && !playing) {
+      try {
+        File(old).deleteSync();
+      } catch (_) {}
+    }
+  }
+
   Future<void> _togglePlay() async {
     if (playing) {
       await player.pause();
@@ -231,27 +289,27 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       _toast('Add some audio first');
       return;
     }
+    if (p.tracks.every((t) => t.mute || t.clips.isEmpty) || buildMixArgs(p, '/dev/null', const []) == null) {
+      _toast('All tracks are muted');
+      return;
+    }
     if (dirty || mixPath == null) {
+      // only happens if Play is tapped right after an edit
       setState(() => rendering = true);
-      final out = await FF.tempPath('preview', 'wav');
-      final args = buildMixArgs(p, out, ['-c:a', 'pcm_s16le']);
-      if (args == null) {
-        setState(() => rendering = false);
-        _toast('All tracks are muted');
-        return;
+      _renderDebounce?.cancel();
+      for (int i = 0; i < 3 && mounted && (dirty || mixPath == null); i++) {
+        _renderFuture = _renderMix();
+        await _renderFuture;
       }
-      final r = await FF.run(args);
       if (!mounted) return;
       setState(() => rendering = false);
-      if (!r.ok) {
-        showError(context, 'Preview failed.', r.log);
+      if (dirty || mixPath == null) {
+        showError(context, 'Could not prepare the preview. Try again.');
         return;
       }
-      await player.setFilePath(out);
-      mixPath = out;
-      dirty = false;
     }
     if (viewT >= p.length - 0.05) setState(() => viewT = 0);
+    HapticFeedback.lightImpact();
     await player.seek(Duration(milliseconds: (viewT * 1000).round()));
     player.play();
   }
@@ -403,6 +461,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
     HapticFeedback.lightImpact();
     _settle.forward(from: 0);
     ProjectStore.save(p);
+    _scheduleRender();
   }
 
   // ---------- trim handles ----------
@@ -466,6 +525,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       _snapT = null;
     });
     ProjectStore.save(p);
+    _scheduleRender();
   }
 
   // ---------- tools ----------
@@ -706,6 +766,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
     await Navigator.push(context, MaterialPageRoute(builder: (_) => MixerScreen(project: p)));
     setState(() => dirty = true);
     ProjectStore.save(p);
+    _scheduleRender(delayMs: 0);
   }
 
   Future<T?> _dialog<T>(String title, Widget Function(StateSetter set) body, T Function() result) {
@@ -818,79 +879,93 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
   }
 
   // ---------- UI ----------
+  Widget _exportBtn() => PressScale(
+        onTap: _export,
+        scale: 0.92,
+        child: Container(
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(15),
+            gradient: C.accentGrad,
+            boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.45), blurRadius: 18, offset: const Offset(0, 7))],
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(15),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.center,
+              colors: [Colors.white.withValues(alpha: 0.28), Colors.white.withValues(alpha: 0)],
+            ),
+          ),
+          child: const Text('Export', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final hasSel = clipSel != null;
     return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: GestureDetector(
-          onTap: _rename,
-          child: Text(p.name, style: const TextStyle(fontSize: 17), overflow: TextOverflow.ellipsis),
-        ),
-        actions: [
-          IconButton(
-              icon: const Icon(Icons.undo_rounded), onPressed: _undo.isEmpty ? null : () => _restore(_undo, _redo)),
-          IconButton(
-              icon: const Icon(Icons.redo_rounded), onPressed: _redo.isEmpty ? null : () => _restore(_redo, _undo)),
-          Padding(
-            padding: const EdgeInsets.only(right: 12, left: 4),
-            child: FilledButton(
-              onPressed: _export,
-              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 18)),
-              child: const Text('Export', style: TextStyle(fontWeight: FontWeight.w700)),
-            ),
-          ),
-        ],
-      ),
-      body: Column(children: [
-        Expanded(child: _timeline()),
-        Material(
-          color: C.surface,
-          child: InkWell(
-            onTap: _addAudio,
-            child: const SizedBox(
-              height: 44,
-              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Icon(Icons.add_rounded, color: C.accent, size: 20),
-                SizedBox(width: 6),
-                Text('Add Audio', style: TextStyle(color: C.accent, fontWeight: FontWeight.w700)),
+      backgroundColor: C.bg,
+      body: Stack(children: [
+        const Positioned.fill(child: Aurora(colors: [Color(0x40FF4A6E), Color(0x407B5CFF), Color(0x202EE6F0)])),
+        SafeArea(
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+              child: Row(children: [
+                GlassIconButton(Icons.arrow_back_ios_new_rounded, size: 42, onTap: () => Navigator.maybePop(context)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: GestureDetector(
+                    onTap: _rename,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                      Text('Saved · ${p.tracks.length} track${p.tracks.length == 1 ? '' : 's'}',
+                          style: const TextStyle(color: C.muted, fontSize: 11)),
+                    ]),
+                  ),
+                ),
+                GlassIconButton(Icons.undo_rounded, size: 38, onTap: _undo.isEmpty ? null : () => _restore(_undo, _redo)),
+                const SizedBox(width: 6),
+                GlassIconButton(Icons.redo_rounded, size: 38, onTap: _redo.isEmpty ? null : () => _restore(_redo, _undo)),
+                const SizedBox(width: 8),
+                _exportBtn(),
               ]),
             ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
-          child: Row(children: [
-            SizedBox(
-              width: 120,
-              child: Text.rich(
-                TextSpan(children: [
-                  TextSpan(text: fmtTime(viewT, tenths: true), style: const TextStyle(fontWeight: FontWeight.w700)),
-                  TextSpan(text: ' / ${fmtTime(p.length)}', style: const TextStyle(color: C.muted)),
+            Expanded(child: _timeline()),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: Glass(
+                radius: 28,
+                padding: const EdgeInsets.fromLTRB(18, 4, 10, 4),
+                child: Row(children: [
+                  SizedBox(
+                    width: 100,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                      Text(fmtTime(viewT, tenths: true),
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, fontFeatures: [FontFeature.tabularFigures()])),
+                      Text('of ${fmtTime(p.length, tenths: true)}', style: const TextStyle(color: C.muted, fontSize: 11)),
+                    ]),
+                  ),
+                  const Spacer(),
+                  PlayCircle(playing: playing, busy: rendering, size: 60, onTap: _togglePlay),
+                  const Spacer(),
+                  SizedBox(
+                    width: 100,
+                    child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                      GlassIconButton(Icons.remove_rounded, size: 38, onTap: () => _animateZoom(1 / 1.8)),
+                      const SizedBox(width: 6),
+                      GlassIconButton(Icons.add_rounded, size: 38, onTap: () => _animateZoom(1.8)),
+                    ]),
+                  ),
                 ]),
-                style: const TextStyle(fontSize: 14, fontFeatures: [FontFeature.tabularFigures()]),
               ),
             ),
-            const Spacer(),
-            PlayCircle(playing: playing, busy: rendering, size: 52, onTap: _togglePlay),
-            const Spacer(),
-            Container(
-              decoration: BoxDecoration(color: C.surface2, borderRadius: BorderRadius.circular(20)),
-              child: Row(children: [
-                IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.zoom_out_rounded, size: 20),
-                    onPressed: () => _animateZoom(1 / 1.8)),
-                IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.zoom_in_rounded, size: 20),
-                    onPressed: () => _animateZoom(1.8)),
-              ]),
-            ),
+            _toolbar(hasSel),
           ]),
         ),
-        _toolbar(hasSel),
       ]),
     );
   }
@@ -993,7 +1068,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Icon(Icons.graphic_eq_rounded, size: 44, color: C.border),
                 SizedBox(height: 10),
-                Text('Tap  + Add Audio  to start', style: TextStyle(color: C.muted)),
+                Text('Tap  + Add  to start', style: TextStyle(color: C.muted)),
               ]),
             ),
           ),
@@ -1020,26 +1095,33 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       ));
       kids.add(Positioned(
         key: const ValueKey('playhead'),
-        left: W / 2 - 7,
-        top: _rulerH - 12,
+        left: W / 2 - 9,
+        top: _rulerH - 14,
         bottom: 0,
-        width: 14,
+        width: 18,
         child: IgnorePointer(
           child: Column(children: [
             Container(
-              width: 14,
-              height: 12,
-              decoration: const BoxDecoration(
-                color: C.accent,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(4), bottom: Radius.circular(7)),
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white,
+                border: Border.all(color: C.accent, width: 3),
+                boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.8), blurRadius: 14)],
               ),
             ),
             Expanded(
               child: Container(
                 width: 2,
-                decoration: BoxDecoration(color: C.accent, boxShadow: [
-                  BoxShadow(color: C.accent.withValues(alpha: 0.6), blurRadius: 8),
-                ]),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.white, Colors.white.withValues(alpha: 0.15)],
+                  ),
+                  boxShadow: [BoxShadow(color: Colors.white.withValues(alpha: 0.5), blurRadius: 10)],
+                ),
               ),
             ),
           ]),
@@ -1131,8 +1213,16 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
             clipBehavior: Clip.antiAlias,
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.center,
+                colors: [Colors.white.withValues(alpha: 0.22), Colors.white.withValues(alpha: 0)],
+              ),
+            ),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(12),
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
@@ -1236,47 +1326,64 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
   Widget _toolbar(bool hasSel) {
     final tools = <(String, IconData, VoidCallback, bool, Color)>[
       ('Split', Icons.content_cut_rounded, _split, false, C.text),
-      ('Delete', Icons.delete_outline_rounded, _delete, true, C.amber),
+      ('Copy', Icons.copy_rounded, _duplicate, true, C.text),
       ('Trim', Icons.crop_rounded, _trimDialog, true, C.text),
       ('Volume', Icons.volume_up_rounded, _volume, true, C.text),
       ('Fade In', Icons.trending_up_rounded, () => _fade(true), true, C.text),
       ('Fade Out', Icons.trending_down_rounded, () => _fade(false), true, C.text),
-      ('Duplicate', Icons.copy_rounded, _duplicate, true, C.text),
       ('Mixer', Icons.tune_rounded, _mixer, false, C.text),
+      ('Delete', Icons.delete_outline_rounded, _delete, true, C.amber),
     ];
-    return Container(
-      decoration: const BoxDecoration(
-        color: C.bgDeep,
-        border: Border(top: BorderSide(color: C.line)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 70,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            children: tools.map((t) {
-              final enabled = !t.$4 || hasSel;
-              return AnimatedOpacity(
-                duration: const Duration(milliseconds: 200),
-                opacity: enabled ? 1 : 0.3,
-                child: InkWell(
-                  onTap: enabled ? t.$3 : null,
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox(
-                    width: 64,
+    return SizedBox(
+      height: 82,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+        children: [
+          PressScale(
+            onTap: _addAudio,
+            scale: 0.92,
+            child: Container(
+              height: 58,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: glassDecoration(radius: 18, tint: C.accent, borderColor: C.accent.withValues(alpha: 0.5)),
+              child: const Row(children: [
+                Icon(Icons.add_rounded, color: Color(0xFFFF8A9A)),
+                SizedBox(width: 6),
+                Text('Add', style: TextStyle(color: Color(0xFFFF8A9A), fontWeight: FontWeight.w800, fontSize: 14)),
+              ]),
+            ),
+          ),
+          ...tools.map((t) {
+            final enabled = !t.$4 || hasSel;
+            return Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                opacity: enabled ? 1 : 0.32,
+                child: PressScale(
+                  onTap: enabled
+                      ? () {
+                          HapticFeedback.selectionClick();
+                          t.$3();
+                        }
+                      : null,
+                  scale: 0.9,
+                  child: Container(
+                    width: 62,
+                    height: 58,
+                    decoration: glassDecoration(radius: 18),
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      Icon(t.$2, color: t.$5, size: 22),
-                      const SizedBox(height: 5),
-                      Text(t.$1, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                      Icon(t.$2, color: t.$5, size: 20),
+                      const SizedBox(height: 4),
+                      Text(t.$1, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
                     ]),
                   ),
                 ),
-              );
-            }).toList(),
-          ),
-        ),
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
@@ -1325,7 +1432,7 @@ class _RulerPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = C.bg);
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xB3060918));
     const steps = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0];
     final major = steps.firstWhere((s) => s * pps >= 70, orElse: () => 1200.0);
     final minor = major / ((major == 15 || major == 30 || major == 60 || major == 120) ? 6 : 5);

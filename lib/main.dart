@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -23,7 +25,7 @@ void main() {
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: Color(0xFF121735),
+    systemNavigationBarColor: C.bg,
   ));
   runApp(const AudioStudioApp());
 }
@@ -42,33 +44,31 @@ class AudioStudioApp extends StatelessWidget {
 enum Tool { trim, multitrack, merge, mix, split, insert, volume, video, noise, format, compress }
 
 class ToolInfo {
-  final String name;
+  final String name, sub;
   final IconData icon;
-  final Color color;
-  final Color g1, g2;
-  const ToolInfo(this.name, this.icon, this.color, this.g1, this.g2);
+  final Color c1, c2;
+  const ToolInfo(this.name, this.sub, this.icon, this.c1, this.c2);
+  List<Color> get colors => [c1, c2];
 }
 
 const toolInfo = <Tool, ToolInfo>{
-  Tool.trim: ToolInfo('Trim', Icons.content_cut_rounded, C.teal, Color(0xFF0E4B6B), Color(0xFF0B2C66)),
-  Tool.multitrack: ToolInfo('Multi-track Edit', Icons.multitrack_audio_rounded, C.amber, Color(0xFF4A3340), Color(0xFF3A2448)),
-  Tool.merge: ToolInfo('Merge', Icons.call_merge_rounded, C.green, Color(0xFF0F3A44), Color(0xFF0D2B3A)),
-  Tool.mix: ToolInfo('Mix', Icons.tune_rounded, C.magenta, Color(0xFF2B1F5C), Color(0xFF24195A)),
-  Tool.split: ToolInfo('Split', Icons.call_split_rounded, C.cyan, Color(0xFF0F2E5E), Color(0xFF0B2350)),
-  Tool.insert: ToolInfo('Insert', Icons.move_to_inbox_rounded, C.teal, Color(0xFF0F3150), Color(0xFF0C2546)),
-  Tool.volume: ToolInfo('Volume\nBooster', Icons.volume_up_rounded, C.green, Color(0xFF0F3A44), Color(0xFF0B2C3A)),
-  Tool.video: ToolInfo('Video\nto MP3', Icons.video_file_rounded, C.magenta, Color(0xFF3B2470), Color(0xFF24195A)),
-  Tool.noise: ToolInfo('Noise\nRemover', Icons.graphic_eq_rounded, C.green, Color(0xFF0F3A44), Color(0xFF0D2B3A)),
-  Tool.format: ToolInfo('Format', Icons.swap_horiz_rounded, C.green, Color(0xFF0F2E5E), Color(0xFF0B2350)),
-  Tool.compress: ToolInfo('Compressor', Icons.compress_rounded, C.magenta, Color(0xFF2B1F5C), Color(0xFF24195A)),
+  Tool.multitrack: ToolInfo('Multi-track', 'Layers, drag, mix', Icons.multitrack_audio_rounded, Color(0xFFFFC24D), Color(0xFFE8743B)),
+  Tool.trim: ToolInfo('Trim', 'Cut start & end', Icons.content_cut_rounded, Color(0xFF3EE8E0), Color(0xFF1689B8)),
+  Tool.split: ToolInfo('Split', 'Into parts', Icons.call_split_rounded, Color(0xFF2EE6F0), Color(0xFF2B6DE8)),
+  Tool.merge: ToolInfo('Merge', 'Join files', Icons.call_merge_rounded, Color(0xFF4BE38A), Color(0xFF16A876)),
+  Tool.mix: ToolInfo('Mix', 'Layer tracks', Icons.tune_rounded, Color(0xFFF062F5), Color(0xFF8B4BFF)),
+  Tool.insert: ToolInfo('Insert', 'Add in between', Icons.move_to_inbox_rounded, Color(0xFF3EE8E0), Color(0xFF16A876)),
+  Tool.volume: ToolInfo('Volume', 'Up to 400%', Icons.volume_up_rounded, Color(0xFF4BE38A), Color(0xFF2BA8C8)),
+  Tool.video: ToolInfo('Video to MP3', 'Extract sound', Icons.video_file_rounded, Color(0xFFF062F5), Color(0xFF8B4BFF)),
+  Tool.noise: ToolInfo('Noise Remover', 'Clean hiss & hum', Icons.graphic_eq_rounded, Color(0xFF4BE38A), Color(0xFF16A876)),
+  Tool.format: ToolInfo('Format', 'Convert type', Icons.swap_horiz_rounded, Color(0xFF4DA3FF), Color(0xFF2B6DE8)),
+  Tool.compress: ToolInfo('Compressor', 'Smaller files', Icons.compress_rounded, Color(0xFFFF8A5B), Color(0xFFFF4A6E)),
 };
 
 Future<String?> _pickOne({bool video = false}) async {
   if (video) {
     final r = await FilePicker.platform.pickFiles(type: FileType.video);
-    final p = r?.files.firstOrNull?.path;
-    if (p != null) return p;
-    return null;
+    return r?.files.firstOrNull?.path;
   }
   return (await pickAudio()).firstOrNull;
 }
@@ -77,7 +77,7 @@ Future<String?> _pickOne({bool video = false}) async {
 Future<void> openTool(BuildContext context, Tool tool, {String? path}) async {
   final nav = Navigator.of(context);
   Future<String?> one({bool video = false}) async => path ?? await _pickOne(video: video);
-  void go(Widget w) => nav.push(MaterialPageRoute(builder: (_) => w));
+  void go(Widget w) => nav.push(_route(w));
   switch (tool) {
     case Tool.trim:
       final f = await one();
@@ -106,18 +106,69 @@ Future<void> openTool(BuildContext context, Tool tool, {String? path}) async {
     case Tool.multitrack:
       if (!context.mounted) return;
       final p = await createProject(context, path != null ? [path] : []);
-      if (p != null) go(EditorScreen(project: p, hint: 'Tap + Add Audio to put audio at the playhead'));
+      if (p != null) go(EditorScreen(project: p, hint: 'Tap + Add to put audio at the playhead'));
     case Tool.insert:
       final f = await one();
       if (f == null || !context.mounted) return;
       final p = await createProject(context, [f]);
-      if (p != null) go(EditorScreen(project: p, hint: 'Slide the timeline to place the playhead, then tap + Add Audio'));
+      if (p != null) go(EditorScreen(project: p, hint: 'Slide the timeline to place the playhead, then tap + Add'));
     case Tool.mix:
       final fs = path != null ? [path] : await pickAudio(multi: true);
       if (fs.isEmpty || !context.mounted) return;
       final p = await createProject(context, fs, ownTracks: true);
       if (p != null) go(EditorScreen(project: p, hint: 'Each file is on its own track. Tap a clip, then drag it anywhere'));
   }
+}
+
+/// Slide-up + fade page transition used across the app.
+Route<T> _route<T>(Widget page) => PageRouteBuilder<T>(
+      transitionDuration: const Duration(milliseconds: 380),
+      reverseTransitionDuration: const Duration(milliseconds: 280),
+      pageBuilder: (_, __, ___) => page,
+      transitionsBuilder: (_, a, __, child) {
+        final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+        return FadeTransition(
+          opacity: c,
+          child: SlideTransition(position: Tween(begin: const Offset(0, 0.04), end: Offset.zero).animate(c), child: child),
+        );
+      },
+    );
+
+/// After picking a file from the + sheet: choose what to do with it.
+Future<void> chooseToolFor(BuildContext context, String path) async {
+  final t = await showGlassSheet<Tool>(
+    context,
+    (ctx) => Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 6, 18, 2),
+          child: Text(fileName(path), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(18, 0, 18, 8),
+          child: Text('What do you want to do?', style: TextStyle(color: C.muted)),
+        ),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.6),
+          child: SingleChildScrollView(
+            child: Column(
+              children: [Tool.trim, Tool.multitrack, Tool.split, Tool.volume, Tool.noise, Tool.format, Tool.compress, Tool.merge]
+                  .map((t) => SheetItem(
+                        icon: toolInfo[t]!.icon,
+                        colors: toolInfo[t]!.colors,
+                        title: toolInfo[t]!.name,
+                        subtitle: toolInfo[t]!.sub,
+                        onTap: () => Navigator.pop(ctx, t),
+                      ))
+                  .toList(),
+            ),
+          ),
+        ),
+      ]),
+    ),
+  );
+  if (t != null && context.mounted) await openTool(context, t, path: path);
 }
 
 // ======================= SHELL =======================
@@ -131,49 +182,74 @@ class _ShellState extends State<Shell> {
   int tab = 0;
   int refresh = 0;
 
+  void _changed() => setState(() => refresh++);
+
+  Future<void> _quickCreate() async {
+    HapticFeedback.mediumImpact();
+    final recent = await FF.outputs();
+    if (!mounted) return;
+    final a = await showGlassSheet<String>(context, (ctx) => _QuickCreate(recent: recent.firstOrNull));
+    if (!mounted || a == null) return;
+    switch (a) {
+      case 'audio':
+        final f = (await pickAudio()).firstOrNull;
+        if (f != null && mounted) await chooseToolFor(context, f);
+      case 'video':
+        await openTool(context, Tool.video);
+      case 'project':
+        await openTool(context, Tool.multitrack);
+      case 'recent':
+        if (recent.isNotEmpty) await chooseToolFor(context, recent.first.path);
+    }
+    _changed();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      extendBody: true,
+      backgroundColor: C.bg,
       drawer: const _AppDrawer(),
-      body: GradientBg(
-        child: SafeArea(
+      body: Stack(children: [
+        const Positioned.fill(child: Aurora()),
+        SafeArea(
           bottom: false,
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 260),
-            switchInCurve: Curves.easeOut,
+            duration: const Duration(milliseconds: 320),
+            switchInCurve: Curves.easeOutCubic,
             transitionBuilder: (child, a) => FadeTransition(
               opacity: a,
-              child: SlideTransition(
-                position: Tween(begin: const Offset(0, 0.02), end: Offset.zero).animate(a),
-                child: child,
-              ),
+              child: SlideTransition(position: Tween(begin: const Offset(0, 0.03), end: Offset.zero).animate(a), child: child),
             ),
-            child: tab == 0
-                ? HomePage(key: ValueKey('h$refresh'), onChanged: () => setState(() => refresh++))
-                : OutputsPage(key: ValueKey('o$refresh')),
+            child: tab == 0 ? HomePage(key: ValueKey('h$refresh'), onChanged: _changed) : OutputsPage(key: ValueKey('o$refresh')),
           ),
         ),
-      ),
-      bottomNavigationBar: _BottomNav(
-        index: tab,
-        onTap: (i) {
-          if (i == tab) return;
-          HapticFeedback.selectionClick();
-          setState(() {
-            tab = i;
-            refresh++;
-          });
-        },
-      ),
+        Positioned(
+          left: 18,
+          right: 18,
+          bottom: 14 + MediaQuery.of(context).padding.bottom,
+          child: _FloatingNav(
+            index: tab,
+            onTap: (i) {
+              if (i == tab) return;
+              HapticFeedback.selectionClick();
+              setState(() {
+                tab = i;
+                refresh++;
+              });
+            },
+            onPlus: _quickCreate,
+          ),
+        ),
+      ]),
     );
   }
 }
 
-class _BottomNav extends StatelessWidget {
+class _FloatingNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onTap;
-  const _BottomNav({required this.index, required this.onTap});
+  final VoidCallback onPlus;
+  const _FloatingNav({required this.index, required this.onTap, required this.onPlus});
 
   @override
   Widget build(BuildContext context) {
@@ -184,16 +260,21 @@ class _BottomNav extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTap: () => onTap(i),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            AnimatedScale(
-              scale: on ? 1.12 : 1,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutBack,
-              child: Icon(icon, size: 30, color: on ? C.accent : C.muted),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              width: on ? 48 : 40,
+              height: 30,
+              decoration: BoxDecoration(
+                color: on ? C.accent.withValues(alpha: 0.18) : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, size: 22, color: on ? const Color(0xFFFF6F86) : C.muted),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             AnimatedDefaultTextStyle(
               duration: const Duration(milliseconds: 200),
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: on ? C.accent : C.muted),
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: on ? const Color(0xFFFF6F86) : C.muted),
               child: Text(label),
             ),
           ]),
@@ -201,23 +282,128 @@ class _BottomNav extends StatelessWidget {
       );
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF121735),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.06))),
-        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 20, offset: Offset(0, -4))],
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 74,
+    return SizedBox(
+      height: 96,
+      child: Stack(clipBehavior: Clip.none, alignment: Alignment.bottomCenter, children: [
+        Container(
+          height: 70,
+          decoration: BoxDecoration(
+            color: const Color(0xE6121634),
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+            boxShadow: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 14))],
+          ),
           child: Row(children: [
             item(0, Icons.home_rounded, 'Create'),
+            const SizedBox(width: 76),
             item(1, Icons.folder_special_rounded, 'Outputs'),
           ]),
         ),
-      ),
+        Positioned(
+          bottom: 30,
+          child: PressScale(
+            onTap: onPlus,
+            scale: 0.88,
+            child: Container(
+              width: 62,
+              height: 62,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                gradient: C.accentGrad,
+                boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.55), blurRadius: 26, offset: const Offset(0, 12))],
+              ),
+              foregroundDecoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.center,
+                  colors: [Colors.white.withValues(alpha: 0.32), Colors.white.withValues(alpha: 0)],
+                ),
+              ),
+              child: const Icon(Icons.add_rounded, size: 34, color: Colors.white),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _QuickCreate extends StatelessWidget {
+  final File? recent;
+  const _QuickCreate({this.recent});
+
+  @override
+  Widget build(BuildContext context) {
+    final cards = [
+      ('audio', 'Open audio', 'MP3 · WAV · M4A', Icons.music_note_rounded, const [Color(0xFFFF8A5B), Color(0xFFFF4A6E)]),
+      ('video', 'From video', 'Extract the sound', Icons.play_arrow_rounded, const [Color(0xFFC86BFF), C.violet2]),
+      ('project', 'New project', 'Multi-track editor', Icons.multitrack_audio_rounded, const [Color(0xFFFFC24D), Color(0xFFE8743B)]),
+      ('recent', 'Recent file', recent == null ? 'Nothing yet' : baseName(recent!.path), Icons.history_rounded,
+          const [Color(0xFF4BE38A), Color(0xFF16A876)]),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Start something new', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.3)),
+        const SizedBox(height: 4),
+        const Text('Pick a file, then choose what to do', style: TextStyle(color: C.muted, fontSize: 13)),
+        const SizedBox(height: 16),
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.zero,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 1.35,
+          children: [
+            for (int i = 0; i < cards.length; i++)
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: 1),
+                duration: Duration(milliseconds: 380 + i * 90),
+                curve: Curves.easeOutBack,
+                builder: (_, v, child) => Opacity(
+                  opacity: v.clamp(0.0, 1.0),
+                  child: Transform.scale(scale: 0.8 + 0.2 * v, child: child),
+                ),
+                child: PressScale(
+                  onTap: (cards[i].$1 == 'recent' && recent == null) ? null : () => Navigator.pop(context, cards[i].$1),
+                  child: Glass(
+                    radius: 22,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(22),
+                      child: Stack(children: [
+                        Positioned(
+                          right: -24,
+                          bottom: -24,
+                          child: Container(
+                            width: 110,
+                            height: 110,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: RadialGradient(colors: [cards[i].$5.first.withValues(alpha: 0.45), cards[i].$5.first.withValues(alpha: 0)]),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            IconBadge(cards[i].$4, cards[i].$5, size: 42),
+                            const Spacer(),
+                            Text(cards[i].$2, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                            Text(cards[i].$3,
+                                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 11)),
+                          ]),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ]),
     );
   }
 }
@@ -227,54 +413,57 @@ class _AppDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Drawer(
         backgroundColor: C.bg,
-        child: SafeArea(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 24, 20, 8),
-              child: Row(children: [
-                LogoMark(size: 52),
-                SizedBox(width: 14),
-                Text.rich(TextSpan(children: [
-                  TextSpan(text: 'Audio ', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-                  TextSpan(text: 'Studio', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: C.accent)),
-                ])),
-              ]),
-            ),
-            const SizedBox(height: 16),
-            ListTile(
-              leading: const Icon(Icons.school_rounded, color: C.accent),
-              title: const Text('How to use'),
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(
-                    context, fadeRoute(IntroScreen(home: () => const Shell(), replay: true)));
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.folder_open_rounded, color: C.teal),
-              title: const Text('Where are my files?'),
-              onTap: () async {
-                final d = await FF.outDir();
-                if (!context.mounted) return;
-                Navigator.pop(context);
-                showDialog(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    backgroundColor: C.surface,
-                    title: const Text('Saved files'),
-                    content: Text('Everything you save goes to:\n\n${d.path.replaceFirst('/storage/emulated/0/', 'Phone storage / ')}'),
-                    actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
-                  ),
-                );
-              },
-            ),
-            const Spacer(),
-            const Padding(
-              padding: EdgeInsets.all(20),
-              child: Text('Version 2.0 · Works offline · No ads', style: TextStyle(color: C.muted, fontSize: 12)),
-            ),
-          ]),
-        ),
+        child: Stack(children: [
+          const Positioned.fill(child: Aurora(animate: false)),
+          SafeArea(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 24, 20, 8),
+                child: Row(children: [
+                  LogoMark(size: 54),
+                  SizedBox(width: 14),
+                  Text('Audio ', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                  GradientText('Studio', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                ]),
+              ),
+              const SizedBox(height: 16),
+              SheetItem(
+                icon: Icons.school_rounded,
+                colors: const [Color(0xFFFF8A5B), Color(0xFFFF4A6E)],
+                title: 'How to use',
+                subtitle: 'Replay the intro',
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(context, fadeRoute(IntroScreen(home: () => const Shell(), replay: true)));
+                },
+              ),
+              SheetItem(
+                icon: Icons.folder_open_rounded,
+                colors: const [Color(0xFF3EE8E0), Color(0xFF1689B8)],
+                title: 'Where are my files?',
+                subtitle: 'Saved audio folder',
+                onTap: () async {
+                  final d = await FF.outDir();
+                  if (!context.mounted) return;
+                  Navigator.pop(context);
+                  showDialog(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Saved files'),
+                      content: Text('Everything you save goes to:\n\n${d.path.replaceFirst('/storage/emulated/0/', 'Phone storage / ')}'),
+                      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+                    ),
+                  );
+                },
+              ),
+              const Spacer(),
+              const Padding(
+                padding: EdgeInsets.all(20),
+                child: Text('Version 3.0 · Works offline · No ads', style: TextStyle(color: C.muted, fontSize: 12)),
+              ),
+            ]),
+          ),
+        ]),
       );
 }
 
@@ -286,152 +475,366 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
-  late final AnimationController intro = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..forward();
+class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
+  late final AnimationController intro = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..forward();
+  late final AnimationController wave = AnimationController(vsync: this, duration: const Duration(seconds: 3))..repeat();
+  Project? last;
+  bool loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ProjectStore.all().then((ps) {
+      if (mounted) {
+        setState(() {
+          last = ps.where((p) => p.clipCount > 0).firstOrNull;
+          loaded = true;
+        });
+      }
+    });
+  }
 
   @override
   void dispose() {
     intro.dispose();
+    wave.dispose();
     super.dispose();
   }
 
-  Widget _tile(Tool t, int order, {double height = 104, double iconBox = 52}) {
-    final info = toolInfo[t]!;
+  String get greeting {
+    final h = DateTime.now().hour;
+    if (h < 5) return 'Up late';
+    if (h < 12) return 'Good morning';
+    if (h < 17) return 'Good afternoon';
+    return 'Good evening';
+  }
+
+  Widget _appear(int order, Widget child) {
     final a = CurvedAnimation(
       parent: intro,
-      curve: Interval((order * 0.06).clamp(0.0, 0.6), (order * 0.06 + 0.4).clamp(0.0, 1.0), curve: Curves.easeOutCubic),
+      curve: Interval((order * 0.055).clamp(0.0, 0.65), (order * 0.055 + 0.35).clamp(0.0, 1.0), curve: Curves.easeOutCubic),
     );
     return AnimatedBuilder(
       animation: a,
-      builder: (_, child) => Opacity(
-        opacity: a.value,
-        child: Transform.translate(offset: Offset(0, 24 * (1 - a.value)), child: child),
-      ),
-      child: PressScale(
-        onTap: () async {
-          HapticFeedback.lightImpact();
-          await openTool(context, t);
-          widget.onChanged();
-        },
-        child: Container(
-          height: height,
-          decoration: BoxDecoration(
+      builder: (_, c) => Opacity(opacity: a.value, child: Transform.translate(offset: Offset(0, 26 * (1 - a.value)), child: c)),
+      child: child,
+    );
+  }
+
+  Future<void> _open(Tool t) async {
+    HapticFeedback.lightImpact();
+    await openTool(context, t);
+    widget.onChanged();
+  }
+
+  Widget _tile(Tool t, int order) {
+    final info = toolInfo[t]!;
+    return _appear(
+      order,
+      PressScale(
+        onTap: () => _open(t),
+        child: Glass(
+          radius: 22,
+          child: ClipRRect(
             borderRadius: BorderRadius.circular(22),
-            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [info.g1, info.g2]),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-          ),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Container(
-              width: iconBox,
-              height: iconBox,
-              decoration: BoxDecoration(
-                color: info.color.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(16),
+            child: Stack(children: [
+              Positioned(
+                right: -26,
+                top: -26,
+                child: Container(
+                  width: 90,
+                  height: 90,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(colors: [info.c1.withValues(alpha: 0.32), info.c1.withValues(alpha: 0)]),
+                  ),
+                ),
               ),
-              child: Icon(info.icon, color: info.color, size: iconBox * 0.56),
-            ),
-            const SizedBox(height: 8),
-            Text(info.name,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: info.color, fontWeight: FontWeight.w700, fontSize: 15, height: 1.15)),
-          ]),
+              Padding(
+                padding: const EdgeInsets.all(13),
+                child: Row(children: [
+                  IconBadge(info.icon, info.colors, size: 42),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(info.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                      const SizedBox(height: 2),
+                      Text(info.sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 11)),
+                    ]),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
         ),
       ),
     );
   }
 
-  Widget _section(String t) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 18, 4, 10),
-        child: Text(t, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Color(0xFFC9CEE6))),
+  Widget _wideMultitrack(int order) {
+    final info = toolInfo[Tool.multitrack]!;
+    return _appear(
+      order,
+      PressScale(
+        onTap: () => _open(Tool.multitrack),
+        child: Glass(
+          radius: 24,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: Stack(children: [
+              Positioned(
+                right: -30,
+                top: -40,
+                child: Container(
+                  width: 150,
+                  height: 150,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(colors: [info.c1.withValues(alpha: 0.35), info.c1.withValues(alpha: 0)]),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(15),
+                child: Row(children: [
+                  IconBadge(info.icon, info.colors, size: 50),
+                  const SizedBox(width: 13),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(info.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                      const SizedBox(height: 2),
+                      Text(info.sub, style: const TextStyle(color: C.muted, fontSize: 12)),
+                    ]),
+                  ),
+                  SizedBox(
+                    width: 92,
+                    height: 40,
+                    child: AnimatedBuilder(
+                      animation: wave,
+                      builder: (_, __) => CustomPaint(painter: _LiveBars(wave.value, const [Color(0xFFFFC24D), Color(0xFFFF6F86), Color(0xFFF062F5)])),
+                    ),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _continueCard() {
+    final p = last;
+    if (!loaded) return const SizedBox(height: 150);
+    if (p == null) {
+      return _appear(
+        0,
+        PressScale(
+          onTap: () => _open(Tool.multitrack),
+          child: Glass(
+            radius: 26,
+            padding: const EdgeInsets.all(18),
+            child: Row(children: [
+              IconBadge(Icons.auto_awesome_rounded, const [Color(0xFFFF8A5B), Color(0xFFFF4A6E)], size: 48),
+              const SizedBox(width: 14),
+              const Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Start your first project', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                  SizedBox(height: 2),
+                  Text('Layer, split and mix audio', style: TextStyle(color: C.muted, fontSize: 12)),
+                ]),
+              ),
+              const Icon(Icons.arrow_forward_rounded, color: C.muted),
+            ]),
+          ),
+        ),
+      );
+    }
+    final peaks = p.tracks.expand((t) => t.clips).firstOrNull?.peaks ?? const <double>[];
+    Future<void> open({bool play = false}) async {
+      HapticFeedback.lightImpact();
+      await Navigator.push(context, _route(EditorScreen(project: p, autoPlay: play)));
+      widget.onChanged();
+    }
+
+    return _appear(
+      0,
+      PressScale(
+        onTap: () => open(),
+        scale: 0.97,
+        child: Glass(
+          radius: 26,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(26),
+            child: Stack(children: [
+              Positioned(
+                right: -30,
+                top: -50,
+                child: Container(
+                  width: 170,
+                  height: 170,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(colors: [Color(0x73FF9A4D), Color(0x00FF9A4D)]),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    const Text('CONTINUE EDITING',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.4, color: Color(0xFFFFB067))),
+                    const Spacer(),
+                    Text(_ago(p.updated), style: const TextStyle(color: C.muted, fontSize: 11)),
+                  ]),
+                  const SizedBox(height: 6),
+                  Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+                  Text('${p.tracks.length} tracks · ${fmtTime(p.length)}', style: const TextStyle(color: C.muted, fontSize: 12)),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 38,
+                        child: CustomPaint(painter: _StaticBars(peaks.isEmpty ? List.filled(40, 0.4) : peaks, 0.4, const Color(0xFFFFB067))),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    PressScale(
+                      onTap: () => open(play: true),
+                      scale: 0.88,
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: C.accentGrad,
+                          boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.5), blurRadius: 20, offset: const Offset(0, 8))],
+                        ),
+                        child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 28),
+                      ),
+                    ),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _section(String t, String right, int order) => _appear(
+        order,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
+          child: Row(children: [
+            Text(t, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.2)),
+            const Spacer(),
+            Text(right, style: const TextStyle(color: C.muted, fontSize: 12)),
+          ]),
+        ),
       );
 
-  Widget _grid(List<Tool> tools, int startOrder) => GridView.count(
-        crossAxisCount: 3,
+  Widget _grid(List<Tool> tools, int start) => GridView.count(
+        crossAxisCount: 2,
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         padding: EdgeInsets.zero,
         mainAxisSpacing: 10,
         crossAxisSpacing: 10,
-        childAspectRatio: 1.08,
-        children: [for (int i = 0; i < tools.length; i++) _tile(tools[i], startOrder + i)],
+        childAspectRatio: 2.15,
+        children: [for (int i = 0; i < tools.length; i++) _tile(tools[i], start + i)],
       );
 
   @override
   Widget build(BuildContext context) {
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 110), children: [
-      Row(children: [
-        IconButton(
-          icon: const Icon(Icons.menu_rounded, size: 28),
-          onPressed: () => Scaffold.of(context).openDrawer(),
-        ),
-        const SizedBox(width: 4),
-        const Expanded(
-          child: Text.rich(TextSpan(children: [
-            TextSpan(text: 'Audio ', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
-            TextSpan(text: 'Studio', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: C.accent)),
-          ])),
-        ),
-        Container(
-          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(12)),
-          child: IconButton(
-            icon: const Icon(Icons.help_outline_rounded, size: 22),
-            onPressed: () => Navigator.push(context, fadeRoute(IntroScreen(home: () => const Shell(), replay: true))),
+    return ListView(padding: const EdgeInsets.fromLTRB(18, 10, 18, 130), children: [
+      _appear(
+        0,
+        Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(greeting, style: const TextStyle(color: C.muted, fontSize: 13, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              const Row(children: [
+                Text('Audio ', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.6)),
+                GradientText('Studio', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.6)),
+              ]),
+            ]),
           ),
-        ),
-      ]),
-      _section('Audio Editing'),
-      Row(children: [
-        Expanded(child: _tile(Tool.trim, 0, height: 118, iconBox: 58)),
-        const SizedBox(width: 10),
-        Expanded(child: _tile(Tool.multitrack, 1, height: 118, iconBox: 58)),
-      ]),
+          GlassIconButton(Icons.menu_rounded, size: 46, onTap: () => Scaffold.of(context).openDrawer()),
+        ]),
+      ),
+      const SizedBox(height: 16),
+      _continueCard(),
+      _section('Edit', '7 tools', 1),
+      _wideMultitrack(2),
       const SizedBox(height: 10),
-      _grid(const [Tool.merge, Tool.mix, Tool.split, Tool.insert, Tool.volume], 2),
-      _section('Audio Processing'),
-      _grid(const [Tool.video, Tool.noise, Tool.format, Tool.compress], 7),
+      _grid(const [Tool.trim, Tool.split, Tool.merge, Tool.mix, Tool.insert, Tool.volume], 3),
+      _section('Process', '4 tools', 8),
+      _grid(const [Tool.video, Tool.noise, Tool.format, Tool.compress], 9),
     ]);
   }
 }
 
-/// Shrinks slightly while pressed.
-class PressScale extends StatefulWidget {
-  final Widget child;
-  final VoidCallback onTap;
-  const PressScale({super.key, required this.child, required this.onTap});
+class _LiveBars extends CustomPainter {
+  final double t;
+  final List<Color> cols;
+  _LiveBars(this.t, this.cols);
   @override
-  State<PressScale> createState() => _PressScaleState();
+  void paint(Canvas canvas, Size s) {
+    const n = 20;
+    final w = s.width / n;
+    for (int i = 0; i < n; i++) {
+      final h = (0.2 + 0.8 * (0.5 + 0.5 * math.sin(t * 2 * math.pi * 2 + i * 0.65)) * (0.5 + 0.5 * ((i * 7) % 5) / 4)) * s.height;
+      final c = cols[(i * cols.length) ~/ n];
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(i * w + w / 2, s.height / 2), width: w * 0.5, height: h), const Radius.circular(2)),
+        Paint()..color = c,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiveBars o) => o.t != t;
 }
 
-class _PressScaleState extends State<PressScale> {
-  bool down = false;
+class _StaticBars extends CustomPainter {
+  final List<double> peaks;
+  final double progress;
+  final Color on;
+  _StaticBars(this.peaks, this.progress, this.on);
   @override
-  Widget build(BuildContext context) => GestureDetector(
-        onTapDown: (_) => setState(() => down = true),
-        onTapCancel: () => setState(() => down = false),
-        onTapUp: (_) => setState(() => down = false),
-        onTap: widget.onTap,
-        child: AnimatedScale(
-          scale: down ? 0.95 : 1,
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOut,
-          child: widget.child,
-        ),
+  void paint(Canvas canvas, Size s) {
+    final n = math.max(1, (s.width / 5).floor());
+    final w = s.width / n;
+    for (int i = 0; i < n; i++) {
+      final pk = peaks[math.min(peaks.length - 1, (i / n * peaks.length).floor())];
+      final h = math.max(3.0, pk * s.height);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(i * w + w / 2, s.height / 2), width: w * 0.55, height: h), const Radius.circular(2)),
+        Paint()..color = i / n <= progress ? on : Colors.white.withValues(alpha: 0.22),
       );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StaticBars o) => o.progress != progress || o.peaks != peaks;
 }
 
 // ======================= OUTPUTS =======================
-(String, Color) tagFor(String path) {
+(String, List<Color>) tagFor(String path) {
   final n = baseName(path).toLowerCase();
-  if (n.endsWith('_trimmed')) return ('Trim', C.teal);
-  if (n.contains('_part')) return ('Split', C.cyan);
-  if (n.startsWith('merged')) return ('Merge', C.green);
-  if (n.endsWith('_boosted')) return ('Volume', C.green);
-  if (n.endsWith('_clean')) return ('Noise', C.green);
-  if (n.endsWith('_audio')) return ('Video→MP3', C.magenta);
-  if (n.endsWith('_converted')) return ('Format', C.green);
-  if (n.endsWith('_compressed')) return ('Compress', C.magenta);
-  return ('Mix', C.amber);
+  if (n.endsWith('_trimmed')) return ('Trim', toolInfo[Tool.trim]!.colors);
+  if (n.contains('_part')) return ('Split', toolInfo[Tool.split]!.colors);
+  if (n.startsWith('merged')) return ('Merge', toolInfo[Tool.merge]!.colors);
+  if (n.endsWith('_boosted')) return ('Volume', toolInfo[Tool.volume]!.colors);
+  if (n.endsWith('_clean')) return ('Noise', toolInfo[Tool.noise]!.colors);
+  if (n.endsWith('_audio')) return ('Video→MP3', toolInfo[Tool.video]!.colors);
+  if (n.endsWith('_converted')) return ('Format', toolInfo[Tool.format]!.colors);
+  if (n.endsWith('_compressed')) return ('Compress', toolInfo[Tool.compress]!.colors);
+  return ('Mix', const [Color(0xFFFF8A5B), Color(0xFFFF4A6E)]);
 }
 
 class OutputsPage extends StatefulWidget {
@@ -463,8 +866,57 @@ class _OutputsPageState extends State<OutputsPage> {
   }
 
   Future<void> _openProject(Project p) async {
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => EditorScreen(project: p)));
+    await Navigator.push(context, _route(EditorScreen(project: p)));
     _load();
+  }
+
+  Widget _segmented() {
+    const labels = ['All', 'Audio', 'Projects'];
+    return Glass(
+      radius: 18,
+      padding: const EdgeInsets.all(4),
+      child: SizedBox(
+        height: 40,
+        child: Stack(children: [
+          AnimatedAlign(
+            duration: const Duration(milliseconds: 320),
+            curve: Curves.easeOutBack,
+            alignment: Alignment(-1 + filter * 1.0, 0),
+            child: FractionallySizedBox(
+              widthFactor: 1 / 3,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: C.accentGrad,
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.45), blurRadius: 14, offset: const Offset(0, 5))],
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: List.generate(3, (i) {
+              final on = i == filter;
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => filter = i);
+                  },
+                  child: Center(
+                    child: AnimatedDefaultTextStyle(
+                      duration: const Duration(milliseconds: 200),
+                      style: TextStyle(fontSize: 13, fontWeight: on ? FontWeight.w800 : FontWeight.w600, color: on ? Colors.white : C.muted),
+                      child: Text(labels[i]),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ]),
+      ),
+    );
   }
 
   @override
@@ -477,93 +929,90 @@ class _OutputsPageState extends State<OutputsPage> {
     }
     if (filter != 2) {
       for (final f in files ?? <File>[]) {
-        items.add((f.statSync().modified, FileTile(key: ValueKey(f.path), file: f, onChanged: _load)));
+        DateTime m;
+        try {
+          m = f.statSync().modified;
+        } catch (_) {
+          m = DateTime(2000);
+        }
+        items.add((m, FileTile(key: ValueKey(f.path), file: f, onChanged: _load)));
       }
     }
     items.sort((a, b) => b.$1.compareTo(a.$1));
+    final now = DateTime.now();
+    bool isToday(DateTime d) => d.year == now.year && d.month == now.month && d.day == now.day;
     final loading = files == null || projects == null;
-    return ListView(padding: const EdgeInsets.fromLTRB(18, 14, 18, 110), children: [
+    final children = <Widget>[];
+    String? lastHeader;
+    for (int i = 0; i < items.length; i++) {
+      final h = isToday(items[i].$1) ? 'TODAY' : 'EARLIER';
+      if (h != lastHeader) {
+        lastHeader = h;
+        children.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
+          child: Text(h, style: const TextStyle(color: C.muted, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.4)),
+        ));
+      }
+      children.add(TweenAnimationBuilder<double>(
+        key: ValueKey('it$i$filter'),
+        tween: Tween(begin: 0, end: 1),
+        duration: Duration(milliseconds: 300 + (i * 50).clamp(0, 500)),
+        curve: Curves.easeOutCubic,
+        builder: (_, v, child) => Opacity(opacity: v, child: Transform.translate(offset: Offset(0, 18 * (1 - v)), child: child)),
+        child: items[i].$2,
+      ));
+    }
+    return ListView(padding: const EdgeInsets.fromLTRB(18, 10, 18, 130), children: [
       Row(children: [
-        const Expanded(child: Text('Outputs', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800))),
-        Container(
-          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(12)),
-          child: IconButton(
-            icon: const Icon(Icons.add_rounded),
-            tooltip: 'New multi-track project',
-            onPressed: () async {
-              final p = await createProject(context, []);
-              if (p != null) _openProject(p);
-            },
-          ),
-        ),
+        const Expanded(child: Text('Outputs', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.6))),
+        GlassIconButton(Icons.add_rounded, size: 46, onTap: () async {
+          final p = await createProject(context, []);
+          if (p != null) _openProject(p);
+        }),
       ]),
-      const SizedBox(height: 12),
-      ChoiceRow<int>(
-        values: const [0, 1, 2],
-        selected: filter,
-        label: (v) => const ['All', 'Audio', 'Projects'][v],
-        onChanged: (v) => setState(() => filter = v),
-      ),
       const SizedBox(height: 14),
+      _segmented(),
+      const SizedBox(height: 6),
       if (loading) const Padding(padding: EdgeInsets.only(top: 60), child: Center(child: CircularProgressIndicator(color: C.accent))),
       if (!loading && items.isEmpty)
         const Padding(
           padding: EdgeInsets.only(top: 80),
           child: Column(children: [
-            Icon(Icons.library_music_rounded, size: 52, color: C.border),
+            Icon(Icons.library_music_rounded, size: 56, color: C.border),
             SizedBox(height: 12),
             Text('Nothing here yet', style: TextStyle(color: C.muted)),
           ]),
         ),
-      for (int i = 0; i < items.length; i++)
-        TweenAnimationBuilder<double>(
-          key: ValueKey('it$i$filter'),
-          tween: Tween(begin: 0, end: 1),
-          duration: Duration(milliseconds: 250 + (i * 40).clamp(0, 400)),
-          curve: Curves.easeOutCubic,
-          builder: (_, v, child) =>
-              Opacity(opacity: v, child: Transform.translate(offset: Offset(0, 16 * (1 - v)), child: child)),
-          child: items[i].$2,
-        ),
+      ...children,
     ]);
   }
 
   Widget _projectTile(Project p) => Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Box(
-          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
           onTap: () => _openProject(p),
           child: Row(children: [
-            Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(color: C.amber.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(14)),
-              child: const Icon(Icons.multitrack_audio_rounded, color: C.amber),
-            ),
+            IconBadge(Icons.multitrack_audio_rounded, toolInfo[Tool.multitrack]!.colors, size: 46),
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
                 const SizedBox(height: 2),
-                Text('Multi-track · ${p.tracks.length} tracks · ${fmtTime(p.length)}',
-                    style: const TextStyle(color: C.muted, fontSize: 12)),
+                Text('Project · ${p.tracks.length} tracks · ${fmtTime(p.length)}', style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),
             ),
-            _Tag('Project', C.amber),
             IconButton(
-              icon: const Icon(Icons.more_vert_rounded, color: C.muted),
+              icon: const Icon(Icons.more_horiz_rounded, color: C.muted),
               onPressed: () async {
                 final ok = await showDialog<bool>(
                   context: context,
                   builder: (ctx) => AlertDialog(
-                    backgroundColor: C.surface,
                     title: const Text('Delete project?'),
                     content: Text(p.name),
                     actions: [
                       TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                      TextButton(
-                          onPressed: () => Navigator.pop(ctx, true),
-                          child: const Text('Delete', style: TextStyle(color: C.amber))),
+                      TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete', style: TextStyle(color: C.amber))),
                     ],
                   ),
                 );
@@ -575,18 +1024,6 @@ class _OutputsPageState extends State<OutputsPage> {
             ),
           ]),
         ),
-      );
-}
-
-class _Tag extends StatelessWidget {
-  final String text;
-  final Color color;
-  const _Tag(this.text, this.color);
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        decoration: BoxDecoration(color: color.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(6)),
-        child: Text(text, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w700)),
       );
 }
 
@@ -602,6 +1039,9 @@ class _FileTileState extends State<FileTile> {
   static final _player = AudioPlayer();
   static String? _playingPath;
   static final ValueNotifier<String?> _now = ValueNotifier(null);
+  static final Map<String, List<double>> _peaks = {};
+  StreamSubscription<Duration>? _pos;
+  double progress = 0;
 
   @override
   void initState() {
@@ -612,42 +1052,67 @@ class _FileTileState extends State<FileTile> {
   @override
   void dispose() {
     _now.removeListener(_rebuild);
+    _pos?.cancel();
     super.dispose();
   }
 
+  bool get _isMine => _playingPath == widget.file.path;
+
   void _rebuild() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (!_isMine) {
+      _pos?.cancel();
+      _pos = null;
+    }
+    setState(() {});
   }
 
   Future<void> _toggle() async {
     final path = widget.file.path;
-    if (_playingPath == path && _player.playing) {
+    HapticFeedback.selectionClick();
+    if (_isMine && _player.playing) {
       await _player.pause();
       _playingPath = null;
     } else {
       _playingPath = path;
       try {
-        await _player.setFilePath(path);
+        final d = await _player.setFilePath(path);
+        final total = (d?.inMilliseconds ?? 1).toDouble();
+        _pos?.cancel();
+        _pos = _player.positionStream.listen((p) {
+          if (mounted && _isMine) setState(() => progress = (p.inMilliseconds / total).clamp(0.0, 1.0));
+        });
         _player.play();
       } catch (_) {}
+      if (!_peaks.containsKey(path)) {
+        FF.peaks(path, buckets: 90).then((pk) {
+          _peaks[path] = pk;
+          if (mounted) setState(() {});
+        });
+      }
     }
     _now.value = _playingPath;
     _rebuild();
   }
 
   Future<void> _menu() async {
-    final a = await showModalBottomSheet<String>(
-      context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => SafeArea(
+    final info = tagFor(widget.file.path);
+    final a = await showGlassSheet<String>(
+      context,
+      (ctx) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const SizedBox(height: 8),
-          ListTile(leading: const Icon(Icons.share_rounded), title: const Text('Share'), onTap: () => Navigator.pop(ctx, 'share')),
-          ListTile(
-              leading: const Icon(Icons.auto_fix_high_rounded), title: const Text('Edit with a tool'), onTap: () => Navigator.pop(ctx, 'tool')),
-          ListTile(
-              leading: const Icon(Icons.delete_outline_rounded, color: C.amber),
-              title: const Text('Delete'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
+            child: Text(fileName(widget.file.path),
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          ),
+          SheetItem(icon: Icons.share_rounded, colors: const [Color(0xFF4DA3FF), Color(0xFF2B6DE8)], title: 'Share', onTap: () => Navigator.pop(ctx, 'share')),
+          SheetItem(icon: Icons.auto_fix_high_rounded, colors: info.$2, title: 'Edit with a tool', onTap: () => Navigator.pop(ctx, 'tool')),
+          SheetItem(
+              icon: Icons.delete_outline_rounded,
+              colors: const [Color(0xFFFFC24D), Color(0xFFE8743B)],
+              title: 'Delete',
               onTap: () => Navigator.pop(ctx, 'delete')),
         ]),
       ),
@@ -659,7 +1124,6 @@ class _FileTileState extends State<FileTile> {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: C.surface,
           title: const Text('Delete file?'),
           content: Text(fileName(widget.file.path)),
           actions: [
@@ -669,29 +1133,14 @@ class _FileTileState extends State<FileTile> {
         ),
       );
       if (ok == true) {
-        if (_playingPath == widget.file.path) await _player.stop();
+        if (_isMine) await _player.stop();
         try {
           widget.file.deleteSync();
         } catch (_) {}
         widget.onChanged();
       }
     } else {
-      final tool = await showModalBottomSheet<Tool>(
-        context: context,
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-        builder: (ctx) => SafeArea(
-          child: Wrap(
-            children: [Tool.trim, Tool.split, Tool.volume, Tool.noise, Tool.format, Tool.compress, Tool.multitrack]
-                .map((t) => ListTile(
-                      leading: Icon(toolInfo[t]!.icon, color: toolInfo[t]!.color),
-                      title: Text(toolInfo[t]!.name.replaceAll('\n', ' ')),
-                      onTap: () => Navigator.pop(ctx, t),
-                    ))
-                .toList(),
-          ),
-        ),
-      );
-      if (tool != null && mounted) await openTool(context, tool, path: widget.file.path);
+      await chooseToolFor(context, widget.file.path);
     }
   }
 
@@ -702,39 +1151,65 @@ class _FileTileState extends State<FileTile> {
       st = widget.file.statSync();
     } catch (_) {}
     final size = st?.size ?? 0;
-    final isPlaying = _playingPath == widget.file.path && _player.playing;
+    final playing = _isMine && _player.playing;
     final ext = widget.file.path.split('.').last.toUpperCase();
-    final (tag, col) = tagFor(widget.file.path);
+    final (tag, cols) = tagFor(widget.file.path);
+    final peaks = _peaks[widget.file.path];
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Box(
-        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+      child: PressScale(
         onTap: _toggle,
-        child: Row(children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              gradient: isPlaying ? C.accentGrad : null,
-              color: isPlaying ? null : col.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(isPlaying ? Icons.pause_rounded : Icons.music_note_rounded, color: isPlaying ? Colors.white : col),
+        scale: 0.98,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 260),
+          decoration: glassDecoration(
+            radius: 20,
+            tint: playing ? C.accent : null,
+            borderColor: playing ? C.accent.withValues(alpha: 0.5) : null,
+            glow: playing,
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(fileName(widget.file.path),
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 2),
-              Text('$ext · ${fmtSize(size)}${st == null ? '' : ' · ${_ago(st.modified)}'}',
-                  style: const TextStyle(color: C.muted, fontSize: 12)),
+          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+          child: Column(children: [
+            Row(children: [
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                child: playing
+                    ? IconBadge(Icons.pause_rounded, const [Color(0xFFFF8A5B), Color(0xFFFF4A6E)], size: 46, key: const ValueKey('p'))
+                    : IconBadge(Icons.music_note_rounded, cols, size: 46, key: const ValueKey('n')),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(fileName(widget.file.path),
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  const SizedBox(height: 2),
+                  Text('$ext · ${fmtSize(size)}${st == null ? '' : ' · ${_ago(st.modified)}'}',
+                      style: const TextStyle(color: C.muted, fontSize: 12)),
+                ]),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(color: cols.first.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(7)),
+                child: Text(tag, style: TextStyle(color: cols.first, fontSize: 10, fontWeight: FontWeight.w800)),
+              ),
+              IconButton(icon: const Icon(Icons.more_horiz_rounded, color: C.muted), onPressed: _menu),
             ]),
-          ),
-          _Tag(tag, col),
-          IconButton(icon: const Icon(Icons.more_vert_rounded, color: C.muted), onPressed: _menu),
-        ]),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              child: playing
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(2, 12, 10, 0),
+                      child: SizedBox(
+                        height: 28,
+                        width: double.infinity,
+                        child: CustomPaint(painter: _StaticBars(peaks ?? List.filled(60, 0.3), progress, const Color(0xFFFF6F86))),
+                      ),
+                    )
+                  : const SizedBox(width: double.infinity),
+            ),
+          ]),
+        ),
       ),
     );
   }

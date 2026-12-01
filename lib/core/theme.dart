@@ -1,21 +1,28 @@
 import 'package:flutter/material.dart';
 
 class C {
-  static const bg = Color(0xFF0B1030);
-  static const bgDeep = Color(0xFF080C24);
-  static const surface = Color(0xFF161C45);
-  static const surface2 = Color(0xFF1C2350);
-  static const border = Color(0xFF2B3366);
+  static const bg = Color(0xFF060918);
+  static const bgDeep = Color(0xFF050713);
+  static const surface = Color(0xFF12173A);
+  static const surface2 = Color(0xFF1A2050);
+  static const border = Color(0xFF262C5A);
   static const line = Color(0xFF1F2652);
   static const text = Color(0xFFEEF1FA);
-  static const muted = Color(0xFF8C93B5);
-  static const accent = Color(0xFFFF5A5F);
+  static const muted = Color(0xFF8E95B8);
+  static const accent = Color(0xFFFF4F6E);
   static const accent2 = Color(0xFFFF4A57);
   static const onAccent = Colors.white;
   static const green = Color(0xFF4BE38A);
   static const cyan = Color(0xFF2EE6F0);
   static const magenta = Color(0xFFF062F5);
-  static const accentGrad = LinearGradient(colors: [Color(0xFFFF6B6F), accent2]);
+  static const accentGrad = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFFFF8A5B), Color(0xFFFF4A6E), Color(0xFFD94BB0)],
+    stops: [0, 0.55, 1],
+  );
+  static const violet2 = Color(0xFF7B5CFF);
+  static const orange = Color(0xFFFF9A4D);
   static const bgGrad = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
@@ -51,7 +58,7 @@ ThemeData buildTheme() {
       activeTrackColor: C.accent,
       inactiveTrackColor: C.border,
       thumbColor: Colors.white,
-      overlayColor: Color(0x33FF5A5F),
+      overlayColor: Color(0x33FF4F6E),
       trackHeight: 5,
     ),
     switchTheme: SwitchThemeData(
@@ -61,7 +68,11 @@ ThemeData buildTheme() {
           (s) => s.contains(WidgetState.selected) ? C.accent : C.border),
       trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
     ),
-    bottomSheetTheme: const BottomSheetThemeData(backgroundColor: C.surface),
+    bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Color(0xFF151A40), showDragHandle: false),
+    dialogTheme: DialogThemeData(
+      backgroundColor: const Color(0xFF151A40),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+    ),
     dividerColor: C.line,
     snackBarTheme: const SnackBarThemeData(
       backgroundColor: C.surface2,

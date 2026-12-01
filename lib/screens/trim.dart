@@ -112,7 +112,7 @@ class _TrimScreenState extends State<TrimScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Trim'),
       body: peaks == null
           ? const WaveLoading(height: 300)

@@ -135,7 +135,7 @@ class _NoiseScreenState extends State<NoiseScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Noise Remover'),
       body: ListView(padding: const EdgeInsets.symmetric(horizontal: 18), children: [
         Text('${fileName(widget.path)} · ${fmtTime(dur)}', style: const TextStyle(color: C.muted, fontSize: 13)),

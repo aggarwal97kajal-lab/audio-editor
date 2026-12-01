@@ -90,7 +90,7 @@ class _VolumeScreenState extends State<VolumeScreen> {
   @override
   Widget build(BuildContext context) {
     final db = 20 * math.log(percent / 100) / math.ln10;
-    return Scaffold(
+    return AuroraScaffold(
       appBar: topBar(context, 'Volume Booster'),
       body: ListView(padding: const EdgeInsets.symmetric(horizontal: 18), children: [
         Text('${fileName(widget.path)} · ${fmtTime(dur)}', style: const TextStyle(color: C.muted, fontSize: 13)),

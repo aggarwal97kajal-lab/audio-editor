@@ -2,31 +2,104 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../core/theme.dart';
+import 'premium.dart';
 
-class PlayCircle extends StatelessWidget {
+/// Big gradient play button. Shows a pulsing glow ring while playing.
+class PlayCircle extends StatefulWidget {
   final bool playing;
   final VoidCallback onTap;
   final double size;
   final bool busy;
-  const PlayCircle({super.key, required this.playing, required this.onTap, this.size = 58, this.busy = false});
+  const PlayCircle({super.key, required this.playing, required this.onTap, this.size = 64, this.busy = false});
   @override
-  Widget build(BuildContext context) => GestureDetector(
-        onTap: busy ? null : onTap,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            gradient: C.accentGrad,
-            shape: BoxShape.circle,
-            boxShadow: [BoxShadow(color: C.accent.withValues(alpha: 0.4), blurRadius: 18, offset: const Offset(0, 6))],
+  State<PlayCircle> createState() => _PlayCircleState();
+}
+
+class _PlayCircleState extends State<PlayCircle> with SingleTickerProviderStateMixin {
+  late final AnimationController pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) pulse.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayCircle old) {
+    super.didUpdateWidget(old);
+    if (widget.playing && !pulse.isAnimating) pulse.repeat();
+    if (!widget.playing && pulse.isAnimating) {
+      pulse.stop();
+      pulse.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.size;
+    return PressScale(
+      onTap: widget.onTap,
+      scale: 0.9,
+      child: SizedBox(
+        width: s + 24,
+        height: s + 24,
+        child: Stack(alignment: Alignment.center, children: [
+          AnimatedBuilder(
+            animation: pulse,
+            builder: (_, __) {
+              final v = pulse.value;
+              return Container(
+                width: s + 24 * v,
+                height: s + 24 * v,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: C.accent.withValues(alpha: widget.playing ? 0.5 * (1 - v) : 0), width: 2),
+                ),
+              );
+            },
           ),
-          child: busy
-              ? const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: CircularProgressIndicator(strokeWidth: 2.5, color: C.onAccent))
-              : Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: C.onAccent, size: size * 0.55),
-        ),
-      );
+          Container(
+            width: s,
+            height: s,
+            decoration: BoxDecoration(
+              gradient: C.accentGrad,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(color: C.accent.withValues(alpha: widget.playing ? 0.65 : 0.45), blurRadius: widget.playing ? 30 : 22, offset: const Offset(0, 8)),
+              ],
+            ),
+            foregroundDecoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.center,
+                colors: [Colors.white.withValues(alpha: 0.3), Colors.white.withValues(alpha: 0)],
+              ),
+            ),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+              child: widget.busy
+                  ? SizedBox(
+                      key: const ValueKey('b'),
+                      width: s * 0.36,
+                      height: s * 0.36,
+                      child: const CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                    )
+                  : Icon(widget.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                      key: ValueKey(widget.playing), color: Colors.white, size: s * 0.52),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 }
 
 /// Rewind / play-pause / forward row bound to a just_audio player.
