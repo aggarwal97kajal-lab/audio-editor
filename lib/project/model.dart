@@ -183,7 +183,7 @@ Future<AudioClip> makeClip(String pickedPath, {double start = 0}) async {
   final path = await importMedia(pickedPath);
   double d = await FF.duration(path);
   if (d <= 0) d = 1;
-  final peaks = await FF.peaks(path, buckets: 400);
+  final peaks = await FF.clipPeaks(path, d);
   return AudioClip(path: path, start: start, inPt: 0, outPt: d, srcDur: d, peaks: peaks);
 }
 

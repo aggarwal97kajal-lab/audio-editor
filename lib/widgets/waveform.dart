@@ -38,8 +38,7 @@ class WavePainter extends CustomPainter {
     final sortedMarkers = [...markers]..sort();
     for (int i = 0; i < bars; i++) {
       final f = (i + 0.5) / bars;
-      final idx = math.min(peaks.length - 1, (f * peaks.length).floor());
-      final h = math.max(2.0, peaks[idx] * (size.height - 4));
+      final h = math.max(2.0, _valueAt(i / bars, (i + 1) / bars) * (size.height - 4));
       Color c = inactive;
       if (segmentColors != null && segmentColors!.isNotEmpty) {
         int seg = sortedMarkers.where((m) => m < f).length;
@@ -85,6 +84,25 @@ class WavePainter extends CustomPainter {
         ..color = Colors.white
         ..strokeWidth = 2);
     }
+  }
+
+  /// Loudness for the slice [f0, f1) of the waveform: the loudest value inside it,
+  /// or a smooth in-between value when zoomed in past the data resolution.
+  double _valueAt(double f0, double f1) {
+    final n = peaks.length;
+    final a = f0 * n, b = f1 * n;
+    if (b - a >= 1) {
+      double m = 0;
+      for (int k = a.floor(); k < math.min(n, b.ceil()); k++) {
+        if (peaks[k] > m) m = peaks[k];
+      }
+      return m;
+    }
+    final x = ((a + b) / 2 - 0.5).clamp(0.0, n - 1.0);
+    final i0 = x.floor();
+    final i1 = math.min(n - 1, i0 + 1);
+    final t = x - i0;
+    return peaks[i0] * (1 - t) + peaks[i1] * t;
   }
 
   @override

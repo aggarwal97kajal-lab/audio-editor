@@ -98,6 +98,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
   List<double> _snapTargets = [];
   Timer? _edgeTimer;
   int _edgeDir = 0;
+  bool _edgeArmed = false; // auto-scroll only after the finger has left the edge once
   String? _settleId;
   double _settleDy = 0;
 
@@ -134,6 +135,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
       if (mounted && pl != playing) setState(() => playing = pl);
     });
     _scheduleRender(delayMs: 0);
+    _upgradePeaks();
     if (widget.autoPlay) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _togglePlay();
@@ -159,6 +161,20 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
     player.dispose();
     ProjectStore.save(p);
     super.dispose();
+  }
+
+  /// Projects made before the detailed waveform have ~400 values per file; rebuild those once.
+  Future<void> _upgradePeaks() async {
+    final done = <String, List<double>>{};
+    for (final t in p.tracks) {
+      for (final c in t.clips) {
+        if (c.peaks.length >= c.srcDur * 10) continue;
+        final pk = done[c.path] ??= await FF.clipPeaks(c.path, c.srcDur);
+        if (!mounted) return;
+        setState(() => c.peaks = pk);
+      }
+    }
+    if (done.isNotEmpty) ProjectStore.save(p);
   }
 
   // ---------- geometry ----------
@@ -364,6 +380,8 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
         for (final o in tr.clips)
           if (o.id != c.id) ...[o.start, o.end],
     ];
+    _edgeArmed = false;
+    _edgeDir = 0;
     setState(() {
       _dragId = c.id;
       selClip = c.id;
@@ -378,14 +396,17 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
 
   void _dragMove(Offset global) {
     _ptr = _toLocal(global);
-    final dir = _ptr.dx < 48 ? -1 : (_ptr.dx > W - 48 ? 1 : 0);
+    const zone = 36.0;
+    if (!_edgeArmed && _ptr.dx > zone + 24 && _ptr.dx < W - zone - 24) _edgeArmed = true;
+    final dir = !_edgeArmed ? 0 : (_ptr.dx < zone ? -1 : (_ptr.dx > W - zone ? 1 : 0));
     if (dir != _edgeDir) {
       _edgeDir = dir;
       _edgeTimer?.cancel();
       _edgeTimer = dir == 0
           ? null
           : Timer.periodic(const Duration(milliseconds: 16), (_) {
-              viewT = (viewT + _edgeDir * 7 / pps).clamp(0.0, _maxT + 60).toDouble();
+              // gentle: about 250 px per second
+              viewT = (viewT + _edgeDir * 4 / pps).clamp(0.0, _maxT + 60).toDouble();
               _updateCand();
             });
     }
@@ -1007,6 +1028,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
         ));
       }
       final anySolo = p.tracks.any((t) => t.solo);
+      final draggedKids = <Widget>[]; // painted after everything else so it is always on top
       for (int i = 0; i < p.tracks.length; i++) {
         final t = p.tracks[i];
         final dim = t.mute || (anySolo && !t.solo);
@@ -1019,7 +1041,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
             top += _settleDy * (1 - Curves.easeOutCubic.transform(_settle.value));
           }
           if (!dragging && (left > W + 40 || left + w < -40)) continue;
-          kids.add(Positioned(
+          (dragging ? draggedKids : kids).add(Positioned(
             key: ValueKey('clip${c.id}'),
             left: left,
             top: top,
@@ -1060,6 +1082,7 @@ class _EditorScreenState extends State<EditorScreen> with TickerProviderStateMix
           ),
         ));
       }
+      kids.addAll(draggedKids);
       if (p.clipCount == 0 && _dragId == null) {
         kids.add(const Positioned.fill(
           key: ValueKey('empty'),

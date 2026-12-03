@@ -97,22 +97,28 @@ class FF {
     final n = bytes.length ~/ 2;
     if (n == 0) return List<double>.filled(buckets, 0.05);
     final per = math.max(1, n ~/ buckets);
-    final out = <double>[];
-    double maxV = 1;
-    for (int b = 0; b < buckets; b++) {
+    final count = math.min(buckets, (n / per).ceil());
+    // loudness per bucket = RMS (average energy), so loud and quiet parts look different
+    final rms = List<double>.filled(count, 0);
+    for (int b = 0; b < count; b++) {
       final from = b * per;
-      if (from >= n) break;
       final to = math.min(n, from + per);
-      int m = 0;
+      double sum = 0;
       for (int i = from; i < to; i++) {
-        final v = bd.getInt16(i * 2, Endian.little).abs();
-        if (v > m) m = v;
+        final v = bd.getInt16(i * 2, Endian.little).toDouble();
+        sum += v * v;
       }
-      out.add(m.toDouble());
-      if (m > maxV) maxV = m.toDouble();
+      rms[b] = math.sqrt(sum / math.max(1, to - from));
     }
-    return out.map((v) => (v / maxV).clamp(0.03, 1.0).toDouble()).toList();
+    // scale against the 98th percentile so one spike doesn't flatten everything else
+    final sorted = [...rms]..sort();
+    final ref = math.max(1.0, sorted[((sorted.length - 1) * 0.98).floor()]);
+    return rms.map((v) => math.pow((v / ref).clamp(0.0, 1.0), 0.8).toDouble().clamp(0.02, 1.0).toDouble()).toList();
   }
+
+  /// Peaks for the multi-track editor: about 25 values per second (capped for very long files).
+  static Future<List<double>> clipPeaks(String path, double dur) =>
+      peaks(path, buckets: (dur * 25).round().clamp(200, 30000));
 
   static Future<Directory> tmpDir() async {
     if (_tmp != null) return _tmp!;
